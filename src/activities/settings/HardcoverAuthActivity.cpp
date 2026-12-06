@@ -17,6 +17,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/WifiUtils.h"
+#include "util/HardcoverUi.h"
 
 void HardcoverAuthActivity::onEnter() {
   Activity::onEnter();
@@ -95,14 +96,8 @@ void HardcoverAuthActivity::performAuthentication() {
       statusMessage = tr(STR_HARDCOVER_AUTH_READY);
     } else {
       state = FAILED;
-      const char* const detail = HardcoverClient::lastErrorDetail();
-      if (detail && detail[0]) {
-        char message[128];
-        snprintf(message, sizeof(message), "%s: %s", HardcoverClient::errorString(result), detail);
-        errorMessage = message;
-      } else {
-        errorMessage = HardcoverClient::errorString(result);
-      }
+      LOG_ERR("HDC", "Authentication rejected: %s", HardcoverClient::lastErrorDetail());
+      errorMessage = hardcoverErrorLabel(result);
     }
   }
   requestUpdate();

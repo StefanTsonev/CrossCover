@@ -12,6 +12,8 @@ class SecureClient {
   static inline std::vector<std::string> requests;
   static inline std::vector<std::string> replies;
   void setCACert(const char* ca) { certificate = ca; }
+  template <typename Callback>
+  void setAbortCallback(Callback) {}
   void setTimeout(unsigned) {}
   bool connect(const char*, uint16_t) {
     ++connections;

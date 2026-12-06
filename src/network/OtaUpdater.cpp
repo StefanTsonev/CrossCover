@@ -18,6 +18,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback, void*, s
 #include <utility>
 
 #include "AppVersion.h"
+#include "CrossCoverRelease.h"
 #include "FirmwareFlasher.h"
 #include "OtaUpdater.h"
 #include "esp_http_client.h"
@@ -28,7 +29,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback, void*, s
 
 namespace {
 #ifndef CROSSINK_OTA_RELEASE_URL
-#define CROSSINK_OTA_RELEASE_URL "https://api.github.com/repos/uxjulia/CrossInk/releases/latest"
+#define CROSSINK_OTA_RELEASE_URL "https://api.github.com/repos/StefanTsonev/CrossCover/releases/latest"
 #endif
 
 constexpr char latestReleaseUrl[] = CROSSINK_OTA_RELEASE_URL;
@@ -42,78 +43,10 @@ constexpr char firmwareAssetName[] = "firmware.bin";
 #endif
 
 constexpr char binSuffix[] = ".bin";
-constexpr size_t VERSION_SEGMENT_COUNT = 4;
 constexpr size_t OTA_PROGRESS_UPDATE_BYTES = 64 * 1024;
 constexpr size_t OTA_HASH_CHUNK = 4096;
 constexpr char OTA_STAGE_DIR[] = "/.crosspoint";
 constexpr char OTA_STAGE_PATH[] = "/.crosspoint/ota-update.bin";
-
-struct ParsedVersion {
-  int segments[VERSION_SEGMENT_COUNT] = {0, 0, 0, 0};
-  bool valid = false;
-  bool releaseCandidate = false;
-};
-
-bool isDigit(const char c) { return c >= '0' && c <= '9'; }
-
-bool startsWithNumberAfterOptionalV(const char* version) {
-  if (version == nullptr) return false;
-  if ((version[0] == 'v' || version[0] == 'V') && isDigit(version[1])) return true;
-  return isDigit(version[0]);
-}
-
-bool containsRcMarker(const char* version) {
-  if (version == nullptr) return false;
-  for (const char* p = version; p[0] != '\0' && p[1] != '\0' && p[2] != '\0'; ++p) {
-    if (p[0] == '-' && (p[1] == 'r' || p[1] == 'R') && (p[2] == 'c' || p[2] == 'C')) {
-      return true;
-    }
-  }
-  return false;
-}
-
-ParsedVersion parseVersion(const char* version) {
-  ParsedVersion parsed;
-  if (!startsWithNumberAfterOptionalV(version)) return parsed;
-
-  const char* p = version;
-  if (p[0] == 'v' || p[0] == 'V') ++p;
-
-  size_t segmentIndex = 0;
-  while (segmentIndex < VERSION_SEGMENT_COUNT) {
-    if (!isDigit(*p)) return parsed;
-
-    int value = 0;
-    while (isDigit(*p)) {
-      value = value * 10 + (*p - '0');
-      ++p;
-    }
-    parsed.segments[segmentIndex] = value;
-    ++segmentIndex;
-
-    if (*p != '.') break;
-    ++p;
-  }
-
-  parsed.valid = true;
-  parsed.releaseCandidate = containsRcMarker(version);
-  return parsed;
-}
-
-int compareVersions(const char* latestVersion, const char* currentVersion) {
-  const ParsedVersion latest = parseVersion(latestVersion);
-  const ParsedVersion current = parseVersion(currentVersion);
-  if (!latest.valid || !current.valid) return 0;
-
-  for (size_t i = 0; i < VERSION_SEGMENT_COUNT; ++i) {
-    if (latest.segments[i] != current.segments[i]) {
-      return latest.segments[i] > current.segments[i] ? 1 : -1;
-    }
-  }
-
-  if (current.releaseCandidate && !latest.releaseCandidate) return 1;
-  return 0;
-}
 
 bool startsWith(const char* value, const char* prefix) {
   if (value == nullptr || prefix == nullptr) return false;
@@ -337,6 +270,10 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   }
 
   latestVersion = releaseParser.getTagName();
+  if (!CrossCoverRelease::parse(latestVersion.c_str()).valid) {
+    LOG_ERR("OTA", "Refusing a release outside the CrossCover channel: %s", latestVersion.c_str());
+    return NO_UPDATE;
+  }
 
   if (!releaseParser.foundFirmware()) {
     LOG_ERR("OTA", "No matching %s asset found for release %s", firmwareAssetStem, latestVersion.c_str());
@@ -344,6 +281,11 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   }
 
   otaUrl = releaseParser.getFirmwareUrl();
+  if (!CrossCoverRelease::assetBelongsToRelease(otaUrl.c_str(), latestVersion.c_str())) {
+    LOG_ERR("OTA", "Refusing a firmware URL outside the selected CrossCover release");
+    otaUrl.clear();
+    return JSON_PARSE_ERROR;
+  }
   otaSha256 = releaseParser.getFirmwareSha256();
   otaSize = releaseParser.getFirmwareSize();
   totalSize = otaSize;
@@ -360,7 +302,7 @@ bool OtaUpdater::isUpdateNewer() const {
     return false;
   }
 
-  const int comparison = compareVersions(latestVersion.c_str(), AppVersion::version());
+  const int comparison = CrossCoverRelease::compare(latestVersion.c_str(), AppVersion::version());
   LOG_DBG("OTA", "Version comparison latest=%s current=%s result=%d", latestVersion.c_str(), AppVersion::version(),
           comparison);
   return comparison > 0;
@@ -394,7 +336,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   processedSize = 0;
 
   const esp_partition_t* updatePartition = esp_ota_get_next_update_partition(nullptr);
-  if (updatePartition == nullptr) {
+  if (updatePartition == nullptr || updatePartition == esp_ota_get_running_partition()) {
     LOG_ERR("OTA", "No OTA update partition found");
     return INTERNAL_UPDATE_ERROR;
   }
@@ -425,19 +367,8 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   }
   Storage.remove(OTA_STAGE_PATH);
 
-  // Remove a previous partial download before measuring free space. Some SD
-  // transports cannot report capacity; in that case let the download surface
-  // its actual I/O failure instead of reporting a false card-full error.
-  if (otaSize > 0) {
-    const uint64_t totalBytes = Storage.totalBytes();
-    const uint64_t usedBytes = Storage.usedBytes();
-    const uint64_t freeBytes = totalBytes > usedBytes ? totalBytes - usedBytes : 0;
-    if (totalBytes > 0 && freeBytes < otaSize) {
-      LOG_ERR("OTA", "Insufficient SD space for OTA: free=%llu required=%zu",
-              static_cast<unsigned long long>(freeBytes), otaSize);
-      return SD_CARD_FULL_ERROR;
-    }
-  }
+  // Avoid a whole-card free-space scan on the loop task. The staging download
+  // checks writes; only a complete, validated image can reach the flash step.
 
   HttpDownloader::DownloadOptions downloadOptions;
   downloadOptions.shouldCancel = isCancellationRequested;

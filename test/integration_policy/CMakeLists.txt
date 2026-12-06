@@ -1,0 +1,3 @@
+add_executable(IntegrationPolicyTest IntegrationPolicyTest.cpp)
+target_link_libraries(IntegrationPolicyTest PRIVATE crosspoint_test_common)
+add_test(NAME IntegrationPolicyTest COMMAND IntegrationPolicyTest)

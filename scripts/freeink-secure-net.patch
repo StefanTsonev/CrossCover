@@ -1,0 +1,202 @@
+diff --git a/libs/network/SecureNet/include/SecureClient.h b/libs/network/SecureNet/include/SecureClient.h
+index b5b2667..b016d3e 100644
+--- a/libs/network/SecureNet/include/SecureClient.h
++++ b/libs/network/SecureNet/include/SecureClient.h
+@@ -42,6 +42,8 @@ class SecureClient : public Client {
+ 
+   // Certificate / verification configuration (applied before connect()).
+   void setCACert(const char* rootCA);
++  // Borrowed array of PEM trust anchors, valid for this client's lifetime.
++  void setCACertBundle(const char* const* roots, size_t count);
+   void setInsecure();  // skip peer verification (testing only)
+ 
+   // Polled during connect(): between the TCP connect and the handshake, on
+@@ -100,6 +102,8 @@ class SecureClient : public Client {
+   bool _aborted = false;
+   bool _tcpConnected = false;  // the last connectWithMethod() reached the handshake
+   const char* _rootCA = nullptr;
++  const char* const* _rootBundle = nullptr;
++  size_t _rootCount = 0;
+   bool _insecure = false;
+   void* _ssl = nullptr;  // WOLFSSL* (opaque to keep wolfSSL headers out of here)
+   void* _ctx = nullptr;  // WOLFSSL_CTX*
+diff --git a/libs/network/SecureNet/include/SecureHttpClient.h b/libs/network/SecureNet/include/SecureHttpClient.h
+index 1b3cdbf..8eb87df 100644
+--- a/libs/network/SecureNet/include/SecureHttpClient.h
++++ b/libs/network/SecureNet/include/SecureHttpClient.h
+@@ -67,8 +67,7 @@ class SecureHttpClient {
+   SecureHttpClient(const SecureHttpClient&) = delete;
+   SecureHttpClient& operator=(const SecureHttpClient&) = delete;
+ 
+-  // Skip peer verification (SecureClient does likewise). Required today because
+-  // the wolfSSL transport has no CA bundle wired up; see setCACert().
++  // Skip peer verification for explicitly configured development endpoints.
+   void setInsecure() { _insecure = true; }
+   // Bulk download: lend wolfSSL a full-record buffer once the request is sent
+   // (see SecureClient::reserveFullRecord()). Applies to https connections.
+@@ -76,6 +75,14 @@ class SecureHttpClient {
+   // Verify against a single PEM root. Clears the insecure flag.
+   void setCACert(const char* rootCA) {
+     _rootCA = rootCA;
++    _rootBundle = nullptr;
++    _rootCount = 0;
++    _insecure = false;
++  }
++  void setCACertBundle(const char* const* roots, size_t count) {
++    _rootCA = nullptr;
++    _rootBundle = roots;
++    _rootCount = count;
+     _insecure = false;
+   }
+   void setTimeout(uint32_t ms) { _timeoutMs = ms; }
+@@ -534,6 +541,8 @@ class SecureHttpClient {
+     if (_scheme == "https") {
+       if (_insecure) {
+         _secure.setInsecure();
++      } else if (_rootBundle) {
++        _secure.setCACertBundle(_rootBundle, _rootCount);
+       } else if (_rootCA) {
+         _secure.setCACert(_rootCA);
+       }
+@@ -782,6 +791,8 @@ class SecureHttpClient {
+   std::string _authUser;
+   std::string _authPass;
+   bool _insecure = false;
++  const char* const* _rootBundle = nullptr;
++  size_t _rootCount = 0;
+   int _followRedirects = 0;
+   bool _allowRedirectDowngrade = false;
+   ProgressCallback _progress;
+diff --git a/libs/network/SecureNet/src/SecureClient.cpp b/libs/network/SecureNet/src/SecureClient.cpp
+index 2027aad..14418c8 100644
+--- a/libs/network/SecureNet/src/SecureClient.cpp
++++ b/libs/network/SecureNet/src/SecureClient.cpp
+@@ -27,6 +27,14 @@ SecureClient::~SecureClient() { stop(); }
+ 
+ void SecureClient::setCACert(const char* rootCA) {
+   _rootCA = rootCA;
++  _rootBundle = nullptr;
++  _rootCount = 0;
++  _insecure = false;
++}
++void SecureClient::setCACertBundle(const char* const* roots, size_t count) {
++  _rootCA = nullptr;
++  _rootBundle = roots;
++  _rootCount = count;
+   _insecure = false;
+ }
+ void SecureClient::setInsecure() { _insecure = true; }
+@@ -99,7 +107,8 @@ int SecureClient::connectWithMethod(const char* host, uint16_t port, void* metho
+ 
+   auto* ctx = wolfSSL_CTX_new(static_cast<WOLFSSL_METHOD*>(method));
+   if (!ctx) {
+-    if (Serial) Serial.printf("[SecureClient] CTX alloc failed (%s), free heap %u\n", label, (unsigned)ESP.getFreeHeap());
++    if (Serial)
++      Serial.printf("[SecureClient] CTX alloc failed (%s), free heap %u\n", label, (unsigned)ESP.getFreeHeap());
+     _transport.stop();
+     return 0;
+   }
+@@ -107,25 +116,51 @@ int SecureClient::connectWithMethod(const char* host, uint16_t port, void* metho
+ 
+   if (_insecure) {
+     wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_NONE, nullptr);
+-  } else if (_rootCA) {
+-    wolfSSL_CTX_load_verify_buffer(ctx, reinterpret_cast<const unsigned char*>(_rootCA),
+-                                   strlen(_rootCA), WOLFSSL_FILETYPE_PEM);
++  } else {
++    // Loading a trust anchor does not by itself enable peer/hostname checks.
++    // Fail before sending application data if the configured anchor is invalid.
++    wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_PEER, nullptr);
++    bool loaded = false;
++    if (_rootBundle && _rootCount > 0 && _rootCount <= 8) {
++      loaded = true;
++      for (size_t i = 0; i < _rootCount; ++i) {
++        const char* root = _rootBundle[i];
++        if (!root || wolfSSL_CTX_load_verify_buffer(ctx, reinterpret_cast<const unsigned char*>(root), strlen(root),
++                                                    WOLFSSL_FILETYPE_PEM) != WOLFSSL_SUCCESS) {
++          loaded = false;
++          break;
++        }
++      }
++    } else if (_rootCA) {
++      loaded = wolfSSL_CTX_load_verify_buffer(ctx, reinterpret_cast<const unsigned char*>(_rootCA), strlen(_rootCA),
++                                              WOLFSSL_FILETYPE_PEM) == WOLFSSL_SUCCESS;
++    }
++    if (!loaded) {
++      if (Serial) Serial.printf("[SecureClient] CA load failed (%s)\n", label);
++      stop();
++      return 0;
++    }
+   }
+   wolfSSL_SetIORecv(ctx, wcRecv);
+   wolfSSL_SetIOSend(ctx, wcSend);
+ 
+   auto* ssl = wolfSSL_new(ctx);
+   if (!ssl) {
+-    if (Serial) Serial.printf("[SecureClient] SSL alloc failed (%s), free heap %u\n", label, (unsigned)ESP.getFreeHeap());
++    if (Serial)
++      Serial.printf("[SecureClient] SSL alloc failed (%s), free heap %u\n", label, (unsigned)ESP.getFreeHeap());
+     stop();
+     return 0;
+   }
+   _ssl = ssl;
++  if (!_insecure && wolfSSL_check_domain_name(ssl, host) != WOLFSSL_SUCCESS) {
++    if (Serial) Serial.printf("[SecureClient] Hostname verification setup failed (%s): %s\n", label, host);
++    stop();
++    return 0;
++  }
+   wolfSSL_SetIOReadCtx(ssl, &_transport);
+   wolfSSL_SetIOWriteCtx(ssl, &_transport);
+   wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, host, strlen(host));
+   // Chain verification alone accepts any certificate under the pinned root.
+-  if (!_insecure) wolfSSL_check_domain_name(ssl, host);
+ #if defined(WOLFSSL_TLS13) && defined(HAVE_CURVE25519)
+   // MEMFIX-PORT: pin the TLS 1.3 key_share to X25519. wolfSSL's default is a
+   // P-256 share, generated with fast-math bignums that WOLFSSL_SMALL_STACK
+@@ -154,7 +189,8 @@ int SecureClient::connectWithMethod(const char* host, uint16_t port, void* metho
+   while ((ret = wolfSSL_connect(ssl)) != WOLFSSL_SUCCESS) {
+     const int err = wolfSSL_get_error(ssl, ret);
+     if (!isWantIo(err)) {
+-      if (Serial) Serial.printf("[SecureClient] wolfSSL_connect failed (%s): %d\n", label, err);
++      if (Serial)
++        Serial.printf("[SecureClient] wolfSSL_connect failed (%s): err=%d host=%s\n", label, err, host);
+       stop();
+       return 0;
+     }
+@@ -288,15 +324,31 @@ uint8_t SecureClient::connected() { return _connected && _transport.connected();
+ #else  // !FREEINK_NET_WOLFSSL — inert stub so the SDK builds without wolfSSL.
+ 
+ int SecureClient::connect(const char* host, uint16_t port) {
+-  (void)host; (void)port;
++  (void)host;
++  (void)port;
+   if (Serial) Serial.println("[SecureClient] TLS 1.3 unavailable: build with -DFREEINK_NET_WOLFSSL=1");
+   return 0;
+ }
+-int SecureClient::connect(IPAddress ip, uint16_t port) { (void)ip; (void)port; return 0; }
+-size_t SecureClient::write(const uint8_t* buf, size_t size) { (void)buf; (void)size; return 0; }
+-int SecureClient::read(uint8_t* buf, size_t size) { (void)buf; (void)size; return -1; }
++int SecureClient::connect(IPAddress ip, uint16_t port) {
++  (void)ip;
++  (void)port;
++  return 0;
++}
++size_t SecureClient::write(const uint8_t* buf, size_t size) {
++  (void)buf;
++  (void)size;
++  return 0;
++}
++int SecureClient::read(uint8_t* buf, size_t size) {
++  (void)buf;
++  (void)size;
++  return -1;
++}
+ int SecureClient::available() { return 0; }
+-void SecureClient::stop() { _transport.stop(); _connected = false; }
++void SecureClient::stop() {
++  _transport.stop();
++  _connected = false;
++}
+ uint8_t SecureClient::connected() { return 0; }
+ 
+ #endif

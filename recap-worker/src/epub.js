@@ -1,5 +1,8 @@
 import {inflateRawSync} from 'node:zlib';
 import {DOMParser} from '@xmldom/xmldom';
+// Use the static entity table of the existing, lockfile-pinned XML parser.
+// No DTD fetching or new dependency is needed for EPUB 2 XHTML references.
+import {HTML_ENTITIES, XML_ENTITIES} from '@xmldom/xmldom/lib/entities.js';
 
 export const MAX_EPUB = 8 * 1024 * 1024;
 const MAX_XML = 1024 * 1024;
@@ -73,8 +76,12 @@ export function archive(raw) {
 }
 function xml(source) {
   // No entity expansion, DTDs, external resources or network lookups.
-  if (/<!ENTITY/i.test(source)) fail();
+  if (/<!ENTITY/i.test(source) || /<!DOCTYPE[^>]*\[/i.test(source)) fail();
   source = source.replace(/<!DOCTYPE[^>]*>/gi, '');
+  source = source.replace(/&([a-z][a-z0-9]+);/gi, (reference, name) => {
+    if (Object.hasOwn(XML_ENTITIES, name) || !Object.hasOwn(HTML_ENTITIES, name)) return reference;
+    return [...HTML_ENTITIES[name]].map(character => `&#${character.codePointAt(0)};`).join('');
+  });
   return new DOMParser({onError: (level) => { if (level !== 'warning') fail(); }}).parseFromString(source, 'application/xml');
 }
 const elements = (doc, name) => [...doc.getElementsByTagName('*')].filter(e => e.localName === name);

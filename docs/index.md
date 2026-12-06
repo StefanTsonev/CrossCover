@@ -16,6 +16,7 @@ upstream reader and device functionality.
 - [Installation](./installation.md)
 - [User Guide](./user-guide.md)
 - [SD Card Fonts](./sd-card-fonts.md)
+- [Scalable Fonts (Sticky, X4 Classic, X4 Pro)](./scalable-fonts.md)
 - [Reader Features](./reader-features.md)
 - [Story So Far](./story-so-far.md)
 - [Dictionary](./dictionary.md)
@@ -26,11 +27,16 @@ upstream reader and device functionality.
 - [EPUB Indexing Methods](./epub-indexing.md)
 - [EPUB Render Modes](./epub-render-modes.md)
 - [Data Cache](./data-cache.md)
+- [Languages](./languages.md)
+- [Plugins](./sd-plugins.md)
+- [BOOX Picco](./picco.md)
 - [Web Server Guide](./webserver.md)
 - [Troubleshooting](./troubleshooting.md)
 
-## Project Docs
+## Developer Docs
 
-- [Development](./development/README.md)
-- [Maintainers](./maintainers.md)
-- [Upstream CrossInk](https://github.com/uxjulia/CrossInk)
+- [Development guides](./development/README.md)
+- [Plugin Development Guide](./development/plugin-development.md)
+- [Translation reference](./translators.md)
+
+For the CrossCover integrations, see [Story So Far](./story-so-far.md).

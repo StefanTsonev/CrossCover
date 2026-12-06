@@ -5,69 +5,24 @@ nav_order: 2
 
 # Installation
 
-## Supported Devices
+## Supported devices
 
-Official CrossCover firmware is built and hardware-tested only for:
+CrossCover releases target unlocked Xteink X3 and X4 devices.
 
-- Xteink X3
-- Xteink X4
+## Download and install
 
-Do not flash CrossCover on a USB-locked Xteink device.
+Download the versioned `firmware-x3-x4-v*.bin` from the [CrossCover releases](https://github.com/StefanTsonev/CrossCover/releases). On an unlocked X3 or X4 with an existing SD update screen:
 
-The source tree retains CrossInk environments for Sticky, X4 Pro, and X4
-Classic, but the CrossCover maintainer does not own those devices. CrossCover
-does not publish or support firmware images for them. Advanced users can read
-[Building Unofficial Device Targets](./development/unsupported-target-builds.md)
-and compile them at their own risk.
+1. Copy the file to the SD card.
+2. Open **Settings > System > SD Card Firmware Update** and select the file.
+3. Keep the reader powered on until the update completes.
 
-## Download
+If your reader already runs CrossCover, you can also check for published updates under **Settings > System > Check for Updates**.
 
-Download `firmware-x3-x4-*.bin` from the
-[CrossCover releases page](https://github.com/StefanTsonev/CrossCover/releases).
-Verify that the release identifies the expected CrossCover version before
-flashing.
+## Languages and hyphenation
 
-## SD Card Firmware Update
+Keep the SD card in the reader during the update. See [Languages](./languages.md) for installing or recovering language and hyphenation packs.
 
-This method is for a supported device already running firmware that provides
-the SD update screen.
+## USB Drive
 
-1. Copy the downloaded `firmware-x3-x4-*.bin` file to the SD card.
-2. Open `Settings > System > SD Card Firmware Update`.
-3. Select the firmware file and confirm the update.
-
-Back up important SD-card files first and keep the device powered until the
-update completes.
-
-## Command Line
-
-Install `esptool`:
-
-```sh
-pip3 install esptool
-```
-
-Connect the X3 or X4 by USB-C after downloading the image from the CrossCover
-releases page.
-
-Find the device port:
-
-```sh
-# Linux
-dmesg | grep tty
-
-# macOS
-ls /dev/cu.*
-```
-
-Flash the firmware:
-
-```sh
-# Linux
-esptool.py --chip esp32c3 --port /dev/ttyACM0 --baud 921600 write_flash 0x10000 /path/to/firmware.bin
-
-# macOS
-esptool.py --chip esp32c3 --port /dev/cu.usbmodem2101 --baud 921600 write_flash 0x10000 /path/to/firmware.bin
-```
-
-Replace the port and firmware path with your actual values.
+On inherited targets with USB Drive support, select **Home > File Transfer > USB Drive** and connect by USB. Eject the drive from the computer before unplugging. This is a file transfer feature.

@@ -13,6 +13,7 @@
 #include "MappedInputManager.h"
 #include "SilentRestart.h"
 #include "activities/util/ConfirmationActivity.h"
+#include "components/IntegrationUi.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -50,11 +51,16 @@ void HardcoverSettingsActivity::onExit() {
 }
 
 void HardcoverSettingsActivity::loop() {
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+  if (mappedInput.wasPressed(MappedInputManager::Button::Back) ||
+      IntegrationUi::tapped(mappedInput, renderer, MappedInputManager::Button::Back)) {
     finishAfterBackPress();
     return;
   }
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+  int touched = -1;
+  const bool tapped =
+      mappedInput.wasItemTapped(touched) && touched >= 0 && touched < (HARDCOVER_STORE.hasApiToken() ? Count : 1);
+  if (tapped) selectedIndex = touched;
+  if (tapped || mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     handleSelection();
     return;
   }
@@ -72,6 +78,25 @@ void HardcoverSettingsActivity::handleSelection() {
   if (selectedIndex == ImportKey) {
     const bool imported = HARDCOVER_STORE.importTokenFile();
     feedback = imported ? StrId::STR_HARDCOVER_TOKEN_IMPORTED : StrId::STR_HARDCOVER_TOKEN_MISSING;
+    switch (HARDCOVER_STORE.getImportError()) {
+      case HardcoverCredentialStore::ImportError::Invalid:
+        feedback = StrId::STR_HARDCOVER_TOKEN_INVALID;
+        break;
+      case HardcoverCredentialStore::ImportError::TooLarge:
+        feedback = StrId::STR_HARDCOVER_TOKEN_TOO_LARGE;
+        break;
+      case HardcoverCredentialStore::ImportError::LowMemory:
+        feedback = StrId::STR_MEMORY_ERROR;
+        break;
+      case HardcoverCredentialStore::ImportError::SaveFailed:
+        feedback = StrId::STR_HARDCOVER_TOKEN_SAVE_FAILED;
+        break;
+      case HardcoverCredentialStore::ImportError::SourceRetained:
+        feedback = StrId::STR_HARDCOVER_TOKEN_SOURCE_RETAINED;
+        break;
+      default:
+        break;
+    }
     requestUpdate();
   } else if (selectedIndex == Authenticate) {
     if (!HARDCOVER_STORE.hasApiToken()) {
@@ -101,9 +126,8 @@ void HardcoverSettingsActivity::handleSelection() {
     }
     startActivityForResult(std::move(confirm), [this](const ActivityResult& result) {
       if (!result.isCancelled) {
-        HARDCOVER_STORE.clearApiToken();
-        feedback =
-            HARDCOVER_STORE.hasApiToken() ? StrId::STR_HARDCOVER_QUEUE_FAILED : StrId::STR_HARDCOVER_ACCOUNT_REMOVED;
+        feedback = HARDCOVER_STORE.clearApiToken() ? StrId::STR_HARDCOVER_ACCOUNT_REMOVED
+                                                   : StrId::STR_HARDCOVER_TOKEN_SAVE_FAILED;
       }
       selectedIndex = 0;
       requestUpdate();
@@ -114,15 +138,13 @@ void HardcoverSettingsActivity::handleSelection() {
 void HardcoverSettingsActivity::render(RenderLock&&) {
   renderer.clearScreen();
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const Rect safe = IntegrationUi::safeArea(renderer);
   const int pageWidth = safe.width;
-  const int pageHeight = safe.y + safe.height;
+  const auto header = IntegrationUi::headerRect(renderer, mappedInput);
+  IntegrationUi::header(renderer, mappedInput, tr(STR_HARDCOVER), bookOrigin);
 
-  GUI.drawHeader(renderer, Rect{safe.x, safe.y + metrics.topPadding, pageWidth, metrics.headerHeight},
-                 tr(STR_HARDCOVER));
-
-  const int contentTop = safe.y + metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
-  const int contentBottom = pageHeight - metrics.buttonHintsHeight - metrics.verticalSpacing;
+  const int contentTop = header.y + header.height + metrics.verticalSpacing;
+  const int contentBottom = IntegrationUi::contentBottom(renderer, mappedInput);
   int listTop = contentTop;
   const char* accountState = !HARDCOVER_STORE.hasApiToken()    ? tr(STR_HARDCOVER_NO_ACCOUNT)
                              : HARDCOVER_STORE.getUserId() > 0 ? HARDCOVER_STORE.getUsername().c_str()
@@ -130,8 +152,9 @@ void HardcoverSettingsActivity::render(RenderLock&&) {
   GUI.drawSubHeader(renderer, Rect{safe.x, listTop, pageWidth, metrics.tabBarHeight}, accountState);
   listTop += metrics.tabBarHeight + metrics.verticalSpacing;
   if (feedback != StrId::STR_NONE_OPT) {
-    GUI.drawSubHeader(renderer, Rect{safe.x, listTop, pageWidth, metrics.tabBarHeight}, I18N.get(feedback));
-    listTop += metrics.tabBarHeight + metrics.verticalSpacing;
+    listTop = drawWrappedLineBlock(renderer, UI_10_FONT_ID, safe.x + metrics.contentSidePadding, listTop,
+                                   pageWidth - metrics.contentSidePadding * 2, I18N.get(feedback), 3);
+    listTop += metrics.verticalSpacing;
   }
   if (!HARDCOVER_STORE.hasApiToken()) {
     const int textX = safe.x + metrics.contentSidePadding;
@@ -142,6 +165,11 @@ void HardcoverSettingsActivity::render(RenderLock&&) {
     y = drawWrappedLineBlock(renderer, UI_10_FONT_ID, textX, y + 4, textWidth, tr(STR_HARDCOVER_SETUP_HINT_2));
     y = drawWrappedLineBlock(renderer, UI_10_FONT_ID, textX, y + 4, textWidth, tr(STR_HARDCOVER_SETUP_HINT_3));
     listTop = y + metrics.verticalSpacing;
+  } else {
+    listTop =
+        drawWrappedLineBlock(renderer, UI_10_FONT_ID, safe.x + metrics.contentSidePadding, listTop,
+                             pageWidth - metrics.contentSidePadding * 2, tr(STR_HARDCOVER_ACCOUNT_QUEUE_NOTE), 3) +
+        metrics.verticalSpacing;
   }
   GUI.drawList(
       renderer, Rect{safe.x, listTop, pageWidth, std::max(0, contentBottom - listTop)},
@@ -155,9 +183,9 @@ void HardcoverSettingsActivity::render(RenderLock&&) {
       },
       true);
 
-  const auto labels =
-      mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), HARDCOVER_STORE.hasApiToken() ? tr(STR_DIR_UP) : "",
-                            HARDCOVER_STORE.hasApiToken() ? tr(STR_DIR_DOWN) : "");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  const bool touch = mappedInput.hasTouchHardware();
+  IntegrationUi::actions(renderer, mappedInput, tr(STR_BACK), touch ? "" : tr(STR_SELECT),
+                         !touch && HARDCOVER_STORE.hasApiToken() ? tr(STR_DIR_UP) : "",
+                         !touch && HARDCOVER_STORE.hasApiToken() ? tr(STR_DIR_DOWN) : "");
   renderer.displayBuffer();
 }

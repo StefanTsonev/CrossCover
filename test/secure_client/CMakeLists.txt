@@ -1,0 +1,6 @@
+add_executable(SecureClientVerificationTest SecureClientVerificationTest.cpp
+  ${REPO_ROOT}/freeink-sdk/libs/network/SecureNet/src/SecureClient.cpp)
+target_include_directories(SecureClientVerificationTest PRIVATE stubs ${REPO_ROOT}/freeink-sdk/libs/network/SecureNet/include)
+target_compile_definitions(SecureClientVerificationTest PRIVATE FREEINK_NET_WOLFSSL=1)
+target_link_libraries(SecureClientVerificationTest PRIVATE crosspoint_test_common)
+add_test(NAME SecureClientVerificationTest COMMAND SecureClientVerificationTest)

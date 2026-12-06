@@ -22,6 +22,12 @@ class Session {
   Session(const std::string& url, const std::string& ca, const std::string& device)
       : url(url), ca(ca), device(device) {}
   bool init();
+  void setAbortCallback(bool (*callback)(void*), void* context) {
+    shouldAbort = callback;
+    abortContext = context;
+  }
+  bool cancelled();
+  void close();
   uint8_t* scratch() { return buffer.get(); }
   int request(const char* method, const std::string& path, RequestSource source, size_t length, std::string& response,
               bool binary = false, size_t maximumResponse = 512);
@@ -31,6 +37,9 @@ class Session {
   const std::string& ca;
   const std::string& device;
   std::unique_ptr<uint8_t[]> buffer;
+  bool (*shouldAbort)(void*) = nullptr;
+  void* abortContext = nullptr;
+  bool aborted = false;
 #ifndef SIMULATOR
   freeink::SecureClient client;
 #endif

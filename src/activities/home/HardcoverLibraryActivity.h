@@ -10,13 +10,21 @@
 
 class HardcoverLibraryActivity final : public Activity {
  public:
-  enum class Mode : uint8_t { Browse, RestartForBookSync, BookSyncNetwork, RestartForBookAuth, LibraryNetwork };
+  enum class Mode : uint8_t {
+    Browse,
+    RestartForBookSync,
+    BookSyncNetwork,
+    RestartForBookAuth,
+    LibraryNetwork,
+    RestartForBookRefresh,
+    BookRefreshNetwork
+  };
   explicit HardcoverLibraryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string bookPath = "",
                                     Mode mode = Mode::Browse)
       : Activity("HardcoverLibrary", renderer, mappedInput),
         bookPath(std::move(bookPath)),
         mode(mode),
-        syncRequested(!this->bookPath.empty()) {}
+        syncRequested(!this->bookPath.empty() && mode != Mode::BookRefreshNetwork) {}
 
   void onEnter() override;
   void onExit() override;
@@ -35,8 +43,10 @@ class HardcoverLibraryActivity final : public Activity {
   bool syncRequested = false;
   std::vector<HardcoverLibraryBook> books;
   std::vector<HardcoverBookLink> pending;
+  size_t pendingChangeCount = 0;
   std::vector<HardcoverBookSearchResult> lookupResults;
   int selectedIndex = 0;
+  int visibleRows = 1;
   int pendingLookupIndex = -1;
   int selectedLookupIndex = 0;
   bool loaded = false;

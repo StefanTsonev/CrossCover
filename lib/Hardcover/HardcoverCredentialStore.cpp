@@ -18,7 +18,7 @@ constexpr char HARDCOVER_TOKEN_TXT[] = "/.crosspoint/hardcover_token.txt";
 constexpr size_t HARDCOVER_TOKEN_BUFFER_SIZE = 2048;
 
 char* trimTokenInPlace(char* raw) {
-  if (!raw) return "";
+  if (!raw) return nullptr;
 
   char* start = raw;
   while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n') {
@@ -33,7 +33,7 @@ char* trimTokenInPlace(char* raw) {
   return start;
 }
 
-std::string trimToken(char* raw) { return trimTokenInPlace(raw); }
+std::string trimToken(char* raw) { return raw ? trimTokenInPlace(raw) : ""; }
 
 bool startsWithBearer(const std::string& token) {
   constexpr char prefix[] = "Bearer ";
@@ -113,32 +113,45 @@ bool HardcoverCredentialStore::loadFromFile() {
 }
 
 bool HardcoverCredentialStore::importTokenFile() {
-  if (!Storage.exists(HARDCOVER_TOKEN_TXT)) return false;
+  importError = ImportError::None;
+  if (!Storage.exists(HARDCOVER_TOKEN_TXT)) {
+    importError = ImportError::Missing;
+    return false;
+  }
 
   auto token = makeUniqueNoThrow<char[]>(HARDCOVER_TOKEN_BUFFER_SIZE);
   if (!token) {
     LOG_ERR("HDC", "Could not allocate Hardcover token import buffer");
+    importError = ImportError::LowMemory;
     return false;
   }
 
   const size_t bytesRead = Storage.readFileToBuffer(HARDCOVER_TOKEN_TXT, token.get(), HARDCOVER_TOKEN_BUFFER_SIZE,
                                                     HARDCOVER_TOKEN_BUFFER_SIZE - 1);
-  if (bytesRead == 0) return false;
+  if (bytesRead == 0) {
+    importError = ImportError::Invalid;
+    return false;
+  }
   if (bytesRead >= HARDCOVER_TOKEN_BUFFER_SIZE - 1) {
     LOG_ERR("HDC", "Hardcover token file is too large or was truncated");
+    importError = ImportError::TooLarge;
     return false;
   }
 
   std::string trimmed = normalizeToken(trimToken(token.get()));
-  if (trimmed.empty()) return false;
-
-  if (trimmed != apiToken) {
-    std::string previousToken = apiToken;
-    apiToken = trimmed;
-    LOG_DBG("HDC", "Imported Hardcover API token from text file");
-    if (saveToFile()) return true;
-    apiToken = std::move(previousToken);
+  if (trimmed.empty() || trimmed.size() > 1024) {
+    importError = ImportError::Invalid;
     return false;
+  }
+  // Use the same transactional identity reset as the web portal. A failed
+  // write must not leave the replacement key paired with the previous user.
+  if (!saveApiToken(trimmed)) {
+    importError = ImportError::SaveFailed;
+    return false;
+  }
+  if (!Storage.remove(HARDCOVER_TOKEN_TXT)) {
+    LOG_ERR("HDC", "Key saved, but plaintext import file could not be removed");
+    importError = ImportError::SourceRetained;
   }
   return true;
 }
@@ -148,6 +161,7 @@ void HardcoverCredentialStore::setApiToken(const std::string& token) { apiToken 
 bool HardcoverCredentialStore::saveApiToken(const std::string& token) {
   const std::string normalized = normalizeToken(token);
   if (normalized.empty() || normalized.size() > 1024) return false;
+  if (normalized == apiToken) return true;
   const std::string previousToken = apiToken;
   const int previousUserId = userId;
   const std::string previousUsername = username;
@@ -161,7 +175,7 @@ bool HardcoverCredentialStore::saveApiToken(const std::string& token) {
   return false;
 }
 
-void HardcoverCredentialStore::clearApiToken() {
+bool HardcoverCredentialStore::clearApiToken() {
   const std::string previousToken = apiToken;
   const int previousUserId = userId;
   const std::string previousUsername = username;
@@ -173,7 +187,13 @@ void HardcoverCredentialStore::clearApiToken() {
     userId = previousUserId;
     username = previousUsername;
     LOG_ERR("HDC", "Could not persist cleared Hardcover credentials");
+    return false;
   }
+  if (Storage.exists(HARDCOVER_TOKEN_TXT) && !Storage.remove(HARDCOVER_TOKEN_TXT)) {
+    LOG_ERR("HDC", "Credentials cleared, but plaintext import file could not be removed");
+    return false;
+  }
+  return true;
 }
 
 void HardcoverCredentialStore::setUserInfo(int id, const std::string& name) {

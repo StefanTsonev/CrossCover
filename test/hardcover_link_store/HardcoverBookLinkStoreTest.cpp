@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
 #include "HardcoverBookLinkStore.h"
 #include "HardcoverClient.h"
+#include "HardcoverCredentialStore.h"
 #include "PersistableStore.h"
 
 namespace {
@@ -110,8 +112,56 @@ int main() {
               discarded.lastSyncedRating == 0.5f,
           "Discarding pending changes must preserve confirmed half-star ratings");
   HardcoverTestStorage::file = "{broken";
+  HardcoverTestStorage::records.clear();
   const int failedWrites = HardcoverTestStorage::writes;
   require(!HARDCOVER_LINKS.setLink("/book.epub", 77, "New"), "Corrupt storage must not be replaced");
   require(HardcoverTestStorage::writes == failedWrites, "Corrupt storage was overwritten");
+
+  reset();
+  require(HARDCOVER_LINKS.confirmStatus("/book.epub", 2), "Could not confirm account A state");
+  require(HARDCOVER_LINKS.queueRating("/book.epub", 3.5f), "Could not queue local intention");
+  TestAccount.id = 2;
+  const auto switched = read();
+  require(switched.bookId == 11 && switched.lastSyncedStatusId == 0 && switched.lastSyncedRating == -1 &&
+              switched.pendingRating == 3.5f,
+          "Changing accounts must invalidate snapshots and preserve local intent");
+  require(HARDCOVER_LINKS.queueStatus("/book.epub", 2), "New account status could not be queued");
+  require(read().pendingStatusId == 2, "Old account snapshot suppressed the new account action");
+  require(HARDCOVER_LINKS.cacheMissingBook("/book.epub"), "Could not cache remote removal");
+  const auto missing = read();
+  require(missing.lastSyncedStatusId == 0 && missing.lastSyncedRating == 0 && missing.lastSyncedProgress == -1 &&
+              missing.pendingStatusId == 2 && missing.pendingRating == 3.5f,
+          "Remote removal must clear only stale account data and preserve the queue");
+
+  reset();
+  for (int i = 0; i < 500; ++i) {
+    const std::string path = "/large/" + std::to_string(i) + ".epub";
+    require(HARDCOVER_LINKS.prepareBook(path, "Book") && HARDCOVER_LINKS.queueStatus(path, 2),
+            "Could not create large-library fixture");
+    if (i == 9 || i == 99 || i == 499) {
+      size_t changes = 0;
+      require(HARDCOVER_LINKS.getPending(scoped, {}, &changes) && changes == static_cast<size_t>(i + 1) &&
+                  scoped.size() == std::min(static_cast<size_t>(i + 1), HardcoverBookLinkStore::PENDING_BATCH_SIZE),
+              "Queue memory bound must hold for 10, 100 and 500 books");
+      std::printf("Host storage fixture: books=%d loaded=%zu largestRecord=%zu bytes\n", i + 1, scoped.size(),
+                  HardcoverTestStorage::largestRecord);
+    }
+  }
+  const int readsBefore = HardcoverTestStorage::reads;
+  (void)read("/large/499.epub");
+  require(HardcoverTestStorage::reads - readsBefore == 1, "Scoped read parsed unrelated records");
+  size_t totalChanges = 0;
+  require(HARDCOVER_LINKS.getPending(scoped, {}, &totalChanges) && totalChanges == 500 &&
+              scoped.size() == HardcoverBookLinkStore::PENDING_BATCH_SIZE,
+          "Large queues must be counted completely but loaded in bounded batches");
+  require(HardcoverTestStorage::largestRecord < 1024, "Small records grew with the library size");
+  reset();
+  for (int i = 0; i < 20; ++i) {
+    const std::string path = "/long/" + std::to_string(i) + ".epub";
+    require(HARDCOVER_LINKS.prepareBook(path, std::string(3000, 'x')) && HARDCOVER_LINKS.queueStatus(path, 2),
+            "Could not prepare long-title fixture");
+  }
+  require(HARDCOVER_LINKS.getPending(scoped, {}, &totalChanges) && totalChanges == 20 && scoped.size() <= 2,
+          "Long titles must hit the byte budget before the record-count budget");
   std::puts("Hardcover store regression checks passed");
 }

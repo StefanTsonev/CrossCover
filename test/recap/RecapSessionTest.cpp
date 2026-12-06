@@ -42,5 +42,18 @@ int main() {
       return 1;
   }
   if (Client::connections != 1 || Client::certificate != ca) return 1;
+  session.close();
+  if (session.scratch() != nullptr) return 1;
+  Recap::Session cancelled(url, ca, device);
+  if (!cancelled.init()) return 1;
+  Input input{bytes};
+  cancelled.setAbortCallback([](void* context) { return static_cast<Input*>(context)->at >= 500; }, &input);
+  const auto requestsBefore = Client::requests.size();
+  if (cancelled.request("PUT", "/v3/book/test/stream/0/40000", {&input, Input::read}, bytes.size(), response, true) >=
+          0 ||
+      !cancelled.cancelled() || Client::requests.size() != requestsBefore || input.at >= bytes.size())
+    return 1;
+  cancelled.close();
+  if (cancelled.scratch()) return 1;
   std::puts("PASS: embedded session composes plan, binary upload and 8 KiB response on one verified connection");
 }

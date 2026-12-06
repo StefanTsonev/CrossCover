@@ -8,37 +8,32 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <limits>
 
 #include "HardcoverClient.h"
 #include "HardcoverCredentialStore.h"
+#include "Isbn.h"
 #include "MappedInputManager.h"
 #include "activities/settings/HardcoverSettingsActivity.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "activities/util/OptionSelectionActivity.h"
+#include "components/IntegrationUi.h"
+#include "components/UIScale.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
 namespace {
-static constexpr StrId kMenuItems[] = {StrId::STR_HARDCOVER_CHANGE_STATUS, StrId::STR_HARDCOVER_SAVE_PROGRESS,
-                                       StrId::STR_HARDCOVER_RATE,          StrId::STR_HARDCOVER_MATCHED_BOOK,
-                                       StrId::STR_HARDCOVER_SEND_BOOK,     StrId::STR_HARDCOVER_SETUP,
-                                       StrId::STR_HARDCOVER_REVIEW_PENDING};
+static constexpr StrId kMenuItems[] = {StrId::STR_HARDCOVER_CHANGE_STATUS,  StrId::STR_HARDCOVER_SAVE_PROGRESS,
+                                       StrId::STR_HARDCOVER_RATE,           StrId::STR_HARDCOVER_MATCHED_BOOK,
+                                       StrId::STR_HARDCOVER_SEND_BOOK,      StrId::STR_HARDCOVER_SETUP,
+                                       StrId::STR_HARDCOVER_REVIEW_PENDING, StrId::STR_HARDCOVER_REFRESH};
 static constexpr StrId kStatusLabels[] = {StrId::STR_HARDCOVER_UNKNOWN,        StrId::STR_HARDCOVER_STATUS_WANT,
                                           StrId::STR_HARDCOVER_STATUS_READING, StrId::STR_HARDCOVER_STATUS_READ,
                                           StrId::STR_HARDCOVER_STATUS_PAUSED,  StrId::STR_HARDCOVER_STATUS_DNF};
 const char* statusLabel(int status) { return I18N.get(kStatusLabels[status >= 1 && status <= 5 ? status : 0]); }
-bool looksLikeIsbn(const std::string& text) {
-  int digits = 0;
-  for (char c : text) {
-    if (c >= '0' && c <= '9')
-      ++digits;
-    else if (c != '-' && c != ' ')
-      return false;
-  }
-  return digits == 10 || digits == 13;
-}
+bool looksLikeIsbn(const std::string& text) { return HardcoverIsbn::valid(text); }
 }  // namespace
 
 void HardcoverBookActivity::onEnter() {
@@ -63,6 +58,7 @@ void HardcoverBookActivity::reloadState() {
     actions[actionCount++] = UpdateProgress;
     actions[actionCount++] = Rate;
     actions[actionCount++] = LinkBook;
+    if (link.bookId > 0) actions[actionCount++] = Refresh;
     if (HARDCOVER_STORE.getUserId() <= 0) actions[actionCount++] = Setup;
     if (hasPendingUpdate) {
       actions[actionCount++] = Sync;
@@ -82,8 +78,15 @@ bool HardcoverBookActivity::progressUnchanged() const {
                                    : link.lastSyncedProgress == progressPercent;
 }
 void HardcoverBookActivity::loop() {
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+  if (mappedInput.wasPressed(MappedInputManager::Button::Back) ||
+      IntegrationUi::tapped(mappedInput, renderer, MappedInputManager::Button::Back)) {
     finishAfterBackPress();
+    return;
+  }
+  int touched = -1;
+  if (mappedInput.wasItemTapped(touched) && touched >= 0 && touched < actionCount) {
+    selectedIndex = touched;
+    handleSelection();
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
@@ -91,6 +94,12 @@ void HardcoverBookActivity::loop() {
     return;
   }
   if (actionCount <= 0) return;
+  const auto swipe = mappedInput.wasSwipe();
+  if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down) {
+    selectedIndex = std::clamp(selectedIndex + (swipe == MappedInputManager::SwipeDir::Up ? visibleRows : -visibleRows),
+                               0, actionCount - 1);
+    requestUpdate();
+  }
   buttonNavigator.onNext([this] {
     selectedIndex = (selectedIndex + 1) % actionCount;
     feedback = StrId::STR_NONE_OPT;
@@ -157,6 +166,8 @@ void HardcoverBookActivity::handleSelection() {
     sendUpdates();
   } else if (action == Pending) {
     reviewPending();
+  } else if (action == Refresh) {
+    sendUpdates(false, true);
   } else if (action == Setup) {
     auto setup = makeUniqueNoThrow<HardcoverSettingsActivity>(renderer, mappedInput, true, true);
     if (!setup) {
@@ -251,16 +262,16 @@ void HardcoverBookActivity::handleLinkInput(const std::string& input) {
   feedback = StrId::STR_HARDCOVER_INVALID_LINK;
   requestUpdate();
 }
-void HardcoverBookActivity::sendUpdates(const bool authenticate) {
+void HardcoverBookActivity::sendUpdates(const bool authenticate, const bool refreshOnly) {
   // A manual lookup may have just been saved by the linking screen.
   reloadState();
-  if (!authenticate && link.bookId <= 0 && link.pendingLookup.empty()) {
+  if (!authenticate && !refreshOnly && link.bookId <= 0 && link.pendingLookup.empty()) {
     if (!HARDCOVER_LINKS.queueLookup(epubPath, title, author, "")) {
       showQueueResult(false);
       return;
     }
   }
-  setResult(HardcoverResult{authenticate});
+  setResult(HardcoverResult{authenticate, refreshOnly});
   finish();
 }
 
@@ -349,9 +360,9 @@ void HardcoverBookActivity::onExit() {
 void HardcoverBookActivity::render(RenderLock&&) {
   renderer.clearScreen();
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const Rect screen = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const Rect header{screen.x, screen.y + metrics.topPadding, screen.width, metrics.headerHeight};
-  GUI.drawHeader(renderer, header, tr(STR_HARDCOVER));
+  const Rect screen = IntegrationUi::safeArea(renderer);
+  const Rect header = IntegrationUi::headerRect(renderer, mappedInput);
+  IntegrationUi::header(renderer, mappedInput, tr(STR_HARDCOVER), true);
   const int summaryHeight = std::max(metrics.tabBarHeight, renderer.getLineHeight(UI_12_FONT_ID) + 8);
   int y = header.y + header.height + metrics.verticalSpacing;
   char progress[8];
@@ -359,14 +370,28 @@ void HardcoverBookActivity::render(RenderLock&&) {
   GUI.drawSubHeader(renderer, Rect{screen.x, y, screen.width, summaryHeight}, title.c_str(), progress);
   y += summaryHeight;
   if (feedback != StrId::STR_NONE_OPT || hasPendingUpdate || link.bookId > 0) {
-    GUI.drawSubHeader(renderer, Rect{screen.x, y, screen.width, summaryHeight},
-                      I18N.get(feedback != StrId::STR_NONE_OPT ? feedback
-                               : hasPendingUpdate              ? StrId::STR_HARDCOVER_UPDATE_QUEUED
-                                                               : StrId::STR_HARDCOVER_SAVED_STATE));
-    y += summaryHeight;
+    const int noteHeight = renderer.getLineHeight(UI_10_FONT_ID) + 4;
+    char checked[80] = {};
+    if (feedback == StrId::STR_NONE_OPT && !hasPendingUpdate && link.lastCheckedAt) {
+      const time_t timestamp = link.lastCheckedAt;
+      struct tm date{};
+      gmtime_r(&timestamp, &date);
+      char value[24];
+      snprintf(value, sizeof(value), "%04d-%02d-%02d %02d:%02d UTC", date.tm_year + 1900, date.tm_mon + 1, date.tm_mday,
+               date.tm_hour, date.tm_min);
+      snprintf(checked, sizeof(checked), tr(STR_HARDCOVER_CHECKED_DATE), value);
+    }
+    const char* note = checked[0] ? checked
+                                  : I18N.get(feedback != StrId::STR_NONE_OPT ? feedback
+                                             : hasPendingUpdate              ? StrId::STR_HARDCOVER_UPDATE_QUEUED
+                                                                             : StrId::STR_HARDCOVER_SAVED_STATE);
+    const auto caption = renderer.truncatedText(UI_10_FONT_ID, note, screen.width - metrics.contentSidePadding * 2);
+    renderer.drawText(UI_10_FONT_ID, screen.x + metrics.contentSidePadding, y + 3, caption.c_str());
+    y += noteHeight;
   }
   const int listTop = y + metrics.verticalSpacing;
-  const int bottom = screen.y + screen.height - metrics.buttonHintsHeight - metrics.verticalSpacing;
+  const int bottom = IntegrationUi::contentBottom(renderer, mappedInput);
+  visibleRows = GUI.getListPageItems(std::max(0, bottom - listTop), false);
   GUI.drawList(
       renderer, Rect{screen.x, listTop, screen.width, std::max(0, bottom - listTop)}, actionCount, selectedIndex,
       [this](int index) {
@@ -380,11 +405,13 @@ void HardcoverBookActivity::render(RenderLock&&) {
         return std::string(I18N.get(kMenuItems[action]));
       },
       nullptr, nullptr,
-      [this](int index) {
+      [this, &screen](int index) {
         char value[96] = {};
         switch (actions[index]) {
           case Status:
-            snprintf(value, sizeof(value), "%s%s%s", statusLabel(effectiveStatus()),
+            snprintf(value, sizeof(value), "%s%s%s",
+                     effectiveStatus() == 0 && link.lastCheckedAt ? tr(STR_HARDCOVER_NOT_IN_LIBRARY)
+                                                                  : statusLabel(effectiveStatus()),
                      link.pendingStatusId > 0 ? " · " : "",
                      link.pendingStatusId > 0 ? tr(STR_HARDCOVER_LOCAL_PENDING) : "");
             break;
@@ -403,7 +430,9 @@ void HardcoverBookActivity::render(RenderLock&&) {
               snprintf(value, sizeof(value), "%s", effectiveRating() < 0 ? tr(STR_HARDCOVER_UNKNOWN) : tr(STR_NOT_SET));
             break;
           case LinkBook:
-            if (!link.remoteTitle.empty()) return link.remoteTitle;
+            if (!link.remoteTitle.empty())
+              return renderer.truncatedText(uiScaleSpec().bodyFontId, link.remoteTitle.c_str(),
+                                            std::max(1, screen.width * 2 / 5));
             if (link.bookId > 0) snprintf(value, sizeof(value), "#%d", link.bookId);
             break;
           default:
@@ -412,7 +441,8 @@ void HardcoverBookActivity::render(RenderLock&&) {
         return std::string(value);
       },
       true);
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, true);
+  const bool touch = mappedInput.hasTouchHardware();
+  IntegrationUi::actions(renderer, mappedInput, tr(STR_BACK), touch ? "" : tr(STR_SELECT), touch ? "" : tr(STR_DIR_UP),
+                         touch ? "" : tr(STR_DIR_DOWN));
   renderer.displayBuffer();
 }

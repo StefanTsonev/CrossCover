@@ -53,40 +53,9 @@ jobs:
         with:
           submodules: recursive
 
-      - uses: actions/setup-python@v6
+      - uses: $/.github/actions/setup-platformio
         with:
-          python-version: "3.14"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: "latest"
-          enable-cache: true
-
-      - name: Cache PlatformIO packages
-        uses: actions/cache@v4
-        with:
-          # Do not cache PlatformIO's Python virtual environment. It is tied to
-          # the runner's Python and can become invalid when restored elsewhere.
-          path: |
-            ~/.platformio/packages
-            ~/.platformio/platforms
-          key: ${{ runner.os }}-platformio-py3.14-core6.1.19-${{ hashFiles('platformio.ini', 'platformio.local.example.ini') }}
-
-      - name: Install PlatformIO Core
-        run: uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.1.19.zip
-
-      - name: Pin pioarduino core inside the platform penv
-        env:
-          PIO_ENV: ${{ matrix.environment }}
-        run: |
-          set -euo pipefail
-          # custom_sdkconfig runs a nested `pio run` from ~/.platformio/penv.
-          # Keep that core on the same version as the outer core.
-          # See https://github.com/pioarduino/platform-espressif32/issues/529
-          pio pkg install -e "$PIO_ENV"
-          uv pip install --python ~/.platformio/penv/bin/python "pioarduino==6.1.19"
-          ~/.platformio/penv/bin/pio --version
+          cache-scope: ${{ matrix.environment }}
 
       - name: Configure release version
         env:
@@ -97,6 +66,8 @@ jobs:
       - name: Build CrossInk
         env:
           CROSSINK_RELEASE_VERSION: ${{ needs.prepare-release.outputs.release_version }}
+          CROSSINK_ASSET_BASE_URL: ${{ vars.CROSSINK_ASSET_BASE_URL }}
+          CROSSINK_FONT_BASE_URL: ${{ vars.CROSSINK_FONT_BASE_URL }}
         run: pio run -j1 -e ${{ matrix.environment }}
 
       - name: Upload firmware artifact
@@ -130,45 +101,13 @@ jobs:
           merge-multiple: true
           path: release-firmware
 
-      - name: Generate release catalog
+      - name: Package SD language files and editor template
         run: |
-          python3 scripts/generate_release_catalog.py \
+          python3 scripts/package_languages.py \
             --version "${{ env.RELEASE_VERSION }}" \
-            --repo "${{ github.repository }}" \
-            --firmware "release-firmware/firmware-x3-x4-v${{ env.RELEASE_VERSION }}.bin" \
-            --output ".pio/build/catalog"
-
-      - name: Publish catalog to GitHub Pages source
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          CROSSINK_SIGNING_SSH_KEY: ${{ secrets.CROSSINK_SIGNING_SSH_KEY }}
-        run: |
-          if [ -z "$CROSSINK_SIGNING_SSH_KEY" ]; then
-            echo "::error::CROSSINK_SIGNING_SSH_KEY is not set"
-            exit 1
-          fi
-
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$CROSSINK_SIGNING_SSH_KEY" > ~/.ssh/crossink_actions_signing
-          chmod 600 ~/.ssh/crossink_actions_signing
-          ssh-keygen -y -f ~/.ssh/crossink_actions_signing > ~/.ssh/crossink_actions_signing.pub
-
-          git config user.name "uxjulia"
-          git config user.email "julia@uxj.io"
-          git config gpg.format ssh
-          git config user.signingkey "$HOME/.ssh/crossink_actions_signing.pub"
-
-          git fetch origin "$DEFAULT_BRANCH"
-          git worktree add ../crossink-pages "origin/$DEFAULT_BRANCH"
-          cp ".pio/build/catalog" "../crossink-pages/docs/catalog"
-          cd ../crossink-pages
-          if git diff --quiet -- docs/catalog; then
-            echo "docs/catalog is already current"
-            exit 0
-          fi
-          git add docs/catalog
-          git commit -S -m "Update release manifests for v${RELEASE_VERSION}"
-          git push origin "HEAD:$DEFAULT_BRANCH"
+            --source-commit "${{ github.sha }}" --status release-build \
+            --output "release-firmware/crossink-languages-${{ env.RELEASE_VERSION }}.zip" \
+            --template-output-dir "release-firmware/language-template"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
@@ -180,4 +119,7 @@ jobs:
           body_path: .github/release-notes/v${{ env.RELEASE_VERSION }}.md
           draft: true
           files: |
+            release-firmware/crossink-languages-${{ env.RELEASE_VERSION }}.zip
+            release-firmware/language-template/english_template.yaml
+            release-firmware/language-template/language-template.json
             release-firmware/firmware-x3-x4-v${{ env.RELEASE_VERSION }}.bin

@@ -13,14 +13,17 @@
 #include <cstdlib>
 
 #include "HardcoverCredentialStore.h"
+#include "Isbn.h"
 #include "MappedInputManager.h"
 #include "SdCardFontSystem.h"
 #include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/settings/HardcoverSettingsActivity.h"
 #include "activities/util/ConfirmationActivity.h"
+#include "components/IntegrationUi.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/HardcoverUi.h"
 
 namespace {
 const char* statusLabel(int statusId) {
@@ -43,11 +46,10 @@ const char* statusLabel(int statusId) {
 
 const char* hardcoverErrorMessage(HardcoverClient::Error error, const char* detail, char* buffer,
                                   const size_t bufferSize) {
-  if (!detail[0]) {
-    return HardcoverClient::errorString(error);
-  }
-  snprintf(buffer, bufferSize, "%s: %s", HardcoverClient::errorString(error), detail);
-  return buffer;
+  (void)detail;
+  (void)buffer;
+  (void)bufferSize;
+  return hardcoverErrorLabel(error);
 }
 
 void releaseHardcoverFontCaches(GfxRenderer& renderer, const char* reason) {
@@ -62,29 +64,19 @@ void releaseHardcoverFontCaches(GfxRenderer& renderer, const char* reason) {
           static_cast<unsigned>(ESP.getMaxAllocHeap()));
 }
 
-bool isNumericLookup(const std::string& value) {
-  int digits = 0;
-  for (const char c : value) {
-    if (std::isdigit(static_cast<unsigned char>(c))) {
-      digits++;
-    } else if (c != '-' && c != ' ') {
-      return false;
-    }
-  }
-  return digits == 10 || digits == 13;
-}
+bool isNumericLookup(const std::string& value) { return HardcoverIsbn::valid(value); }
 }  // namespace
 
 void HardcoverLibraryActivity::onEnter() {
   Activity::onEnter();
   // Replacement runs reader onExit() before this one-shot handoff starts.
-  if (mode == Mode::RestartForBookSync || mode == Mode::RestartForBookAuth) {
+  if (mode == Mode::RestartForBookSync || mode == Mode::RestartForBookAuth || mode == Mode::RestartForBookRefresh) {
     silentRestartToNetwork(
         mode == Mode::RestartForBookAuth ? NetworkBootTarget::HARDCOVER_AUTH : NetworkBootTarget::HARDCOVER_SYNC,
-        mode == Mode::RestartForBookAuth ? 1 : 0);
+        mode == Mode::RestartForBookAuth || mode == Mode::RestartForBookRefresh ? 1 : 0);
     return;
   }
-  if (mode == Mode::BookSyncNetwork || mode == Mode::LibraryNetwork) {
+  if (mode == Mode::BookSyncNetwork || mode == Mode::BookRefreshNetwork || mode == Mode::LibraryNetwork) {
     sdFontSystem.releaseForNetwork(renderer);
     LOG_INF("HDC", "Minimal-boot book sync free=%u maxAlloc=%u", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   }
@@ -96,7 +88,9 @@ void HardcoverLibraryActivity::onExit() {
   Activity::onExit();
   releaseHardcoverFontCaches(renderer, "library exit");
   HardcoverClient::shutdownNetwork();
-  if (mode == Mode::BookSyncNetwork)
+  if (mode == Mode::BookRefreshNetwork)
+    silentRestartToReader(true, true);
+  else if (mode == Mode::BookSyncNetwork)
     silentRestartToReader(true);
   else if (mode == Mode::LibraryNetwork)
     silentRestart();
@@ -113,7 +107,7 @@ void HardcoverLibraryActivity::refresh(bool showLoading) {
   if (!loadPending()) {
     {
       RenderLock lock(*this);
-      setError(HardcoverClient::JSON_ERROR);
+      setError(HardcoverClient::STORAGE_ERROR);
       loaded = false;
       operation = Operation::Idle;
     }
@@ -196,15 +190,21 @@ void HardcoverLibraryActivity::refresh(bool showLoading) {
                                               bookPath.empty() ? pageOffset : 0);
     setError(lastError, HardcoverClient::lastErrorDetail());
   }
-  if (lastError == HardcoverClient::OK && !HARDCOVER_LINKS.cacheLibrary(books)) {
+  if (lastError == HardcoverClient::OK &&
+      !(scopedBookId > 0 && books.empty() ? HARDCOVER_LINKS.cacheMissingBook(bookPath)
+                                          : HARDCOVER_LINKS.cacheLibrary(books))) {
     LOG_ERR("HDC", "Could not persist confirmed library state");
-    setError(HardcoverClient::JSON_ERROR);
+    setError(HardcoverClient::STORAGE_ERROR);
   }
   if (bookPath.empty() && lastError == HardcoverClient::OK) {
     hasNextPage = books.size() > PAGE_SIZE;
     if (hasNextPage) books.resize(PAGE_SIZE);
   }
   loaded = lastError == HardcoverClient::OK;
+  if (loaded && mode == Mode::BookRefreshNetwork) {
+    silentRestartToReader(true, true);
+    return;
+  }
   if (showLoading) {
     {
       RenderLock lock(*this);
@@ -218,7 +218,9 @@ void HardcoverLibraryActivity::refresh(bool showLoading) {
 }
 
 void HardcoverLibraryActivity::loop() {
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+  if (operation != Operation::Idle) return;
+  if (mappedInput.wasPressed(MappedInputManager::Button::Back) ||
+      IntegrationUi::tapped(mappedInput, renderer, MappedInputManager::Button::Back)) {
     if (viewingDetails) {
       viewingDetails = false;
       mappedInput.suppressNextBackRelease();
@@ -244,7 +246,22 @@ void HardcoverLibraryActivity::loop() {
     finishAfterBackPress();
     return;
   }
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+  bool confirm = mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
+                 IntegrationUi::tapped(mappedInput, renderer, MappedInputManager::Button::Confirm);
+  int touched = -1;
+  if (!viewingDetails && !reviewingLookup && !(syncResultVisible && !bookPath.empty()) &&
+      mappedInput.wasItemTapped(touched)) {
+    if (selectingLookup && touched >= 0 && touched < static_cast<int>(lookupResults.size())) {
+      selectedLookupIndex = touched;
+      confirm = true;
+    } else if (loaded && touched >= 0 &&
+               touched < static_cast<int>(books.size()) + (pending.empty() ? 0 : 1) + (pageOffset > 0 ? 1 : 0) +
+                             (hasNextPage ? 1 : 0) + 1) {
+      selectedIndex = touched;
+      confirm = true;
+    }
+  }
+  if (confirm) {
     if (syncResultVisible && !bookPath.empty()) {
       if (!pending.empty() || lastError != HardcoverClient::OK) syncPending();
       return;
@@ -314,6 +331,12 @@ void HardcoverLibraryActivity::loop() {
   if (selectingLookup) {
     const int count = static_cast<int>(lookupResults.size());
     if (count <= 0) return;
+    const auto swipe = mappedInput.wasSwipe();
+    if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down) {
+      selectedLookupIndex = std::clamp(
+          selectedLookupIndex + (swipe == MappedInputManager::SwipeDir::Up ? visibleRows : -visibleRows), 0, count - 1);
+      requestUpdate();
+    }
     buttonNavigator.onNext([this, count] {
       selectedLookupIndex = ButtonNavigator::nextIndex(selectedLookupIndex, count);
       requestUpdate();
@@ -327,6 +350,12 @@ void HardcoverLibraryActivity::loop() {
   if (viewingDetails || (syncResultVisible && !bookPath.empty()) || !loaded) return;
   const int count =
       static_cast<int>(books.size()) + (pending.empty() ? 0 : 1) + (pageOffset > 0 ? 1 : 0) + (hasNextPage ? 1 : 0) + 1;
+  const auto swipe = mappedInput.wasSwipe();
+  if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down) {
+    selectedIndex = std::clamp(selectedIndex + (swipe == MappedInputManager::SwipeDir::Up ? visibleRows : -visibleRows),
+                               0, count - 1);
+    requestUpdate();
+  }
   buttonNavigator.onNext([this, count] {
     selectedIndex = ButtonNavigator::nextIndex(selectedIndex, count);
     requestUpdate();
@@ -355,7 +384,7 @@ void HardcoverLibraryActivity::syncPending() {
     return;
   }
   if (!loadPending()) {
-    setError(HardcoverClient::JSON_ERROR);
+    setError(HardcoverClient::STORAGE_ERROR);
     loaded = false;
     showSyncResult();
     return;
@@ -372,94 +401,100 @@ void HardcoverLibraryActivity::syncPending() {
     // A book-specific API rejection may leave unrelated fields/books sendable.
     stopSession = error != HardcoverClient::API_ERROR;
   };
-  for (size_t i = 0; i < pending.size() && !stopSession; ++i) {
-    auto& item = pending[i];
-    if (!item.pendingLookup.empty()) {
-      lookupResults.clear();
-      HardcoverClient::Error error;
-      if (item.pendingLookup.rfind("id:", 0) == 0) {
-        HardcoverBookSearchResult result;
-        error = HardcoverClient::getBookDetails(std::atoi(item.pendingLookup.c_str() + 3), result);
-        if (error == HardcoverClient::OK) lookupResults.push_back(std::move(result));
-      } else if (isNumericLookup(item.pendingLookup)) {
-        HardcoverBookSearchResult result;
-        error = HardcoverClient::searchBook(item.pendingLookup, result);
-        if (error == HardcoverClient::OK) lookupResults.push_back(std::move(result));
-      } else
-        error = HardcoverClient::searchBooks(item.pendingLookup, item.pendingLookupAuthor, lookupResults, 5);
-      if (error != HardcoverClient::OK || lookupResults.empty()) {
-        recordFailure(
-            error == HardcoverClient::OK ? HardcoverClient::API_ERROR : error,
-            error == HardcoverClient::OK ? tr(STR_HARDCOVER_AUTO_LINK_FAILED) : HardcoverClient::lastErrorDetail());
+  // Materialize at most sixteen queued books. Successful batches are
+  // acknowledged before loading the next; failures remain for manual Retry.
+  for (;;) {
+    for (size_t i = 0; i < pending.size() && !stopSession; ++i) {
+      auto& item = pending[i];
+      if (!item.pendingLookup.empty()) {
+        lookupResults.clear();
+        HardcoverClient::Error error;
+        if (item.pendingLookup.rfind("id:", 0) == 0) {
+          HardcoverBookSearchResult result;
+          error = HardcoverClient::getBookDetails(std::atoi(item.pendingLookup.c_str() + 3), result);
+          if (error == HardcoverClient::OK) lookupResults.push_back(std::move(result));
+        } else if (isNumericLookup(item.pendingLookup)) {
+          HardcoverBookSearchResult result;
+          error = HardcoverClient::searchBook(item.pendingLookup, result);
+          if (error == HardcoverClient::OK) lookupResults.push_back(std::move(result));
+        } else
+          error = HardcoverClient::searchBooks(item.pendingLookup, item.pendingLookupAuthor, lookupResults, 5);
+        if (error != HardcoverClient::OK || lookupResults.empty()) {
+          recordFailure(
+              error == HardcoverClient::OK ? HardcoverClient::API_ERROR : error,
+              error == HardcoverClient::OK ? tr(STR_HARDCOVER_AUTO_LINK_FAILED) : HardcoverClient::lastErrorDetail());
+          continue;
+        }
+        pendingLookupIndex = static_cast<int>(i);
+        selectedLookupIndex = 0;
+        {
+          RenderLock lock(*this);
+          selectingLookup = true;
+          operation = Operation::Idle;
+        }
+        if (lookupResults.size() == 1)
+          confirmLookup();
+        else
+          requestUpdate();
+        return;
+      }
+      if (item.bookId <= 0) {
+        recordFailure(HardcoverClient::API_ERROR, tr(STR_HARDCOVER_NOT_LINKED));
         continue;
       }
-      pendingLookupIndex = static_cast<int>(i);
-      selectedLookupIndex = 0;
-      {
-        RenderLock lock(*this);
-        selectingLookup = true;
-        operation = Operation::Idle;
+      // Read confirmed remote state before writing; keep local pending intent intact.
+      auto error = HardcoverClient::fetchLibrary(books, 1, item.bookId);
+      if (error != HardcoverClient::OK) {
+        recordFailure(error, HardcoverClient::lastErrorDetail());
+        continue;
       }
-      if (lookupResults.size() == 1)
-        confirmLookup();
-      else
-        requestUpdate();
+      if (!HARDCOVER_LINKS.cacheLibrary(books)) {
+        recordFailure(HardcoverClient::STORAGE_ERROR, "");
+        continue;
+      }
+      if (item.pendingStatusId > 0) {
+        error = HardcoverClient::upsertBookStatus(item.bookId, item.pendingStatusId);
+        if (error != HardcoverClient::OK)
+          recordFailure(error, HardcoverClient::lastErrorDetail());
+        else if (!HARDCOVER_LINKS.confirmStatus(item.path, item.pendingStatusId))
+          recordFailure(HardcoverClient::STORAGE_ERROR, "");
+        else {
+          ++sentChanges;
+          ++sentUpdates;
+        }
+      }
+      if (!stopSession && item.pendingProgress >= 0) {
+        error = HardcoverClient::updateProgress(item.bookId, item.pendingProgress, item.editionId, item.editionPages);
+        if (error != HardcoverClient::OK)
+          recordFailure(error, HardcoverClient::lastErrorDetail());
+        else if (!HARDCOVER_LINKS.confirmProgress(item.path, item.pendingProgress))
+          recordFailure(HardcoverClient::STORAGE_ERROR, "");
+        else {
+          ++sentChanges;
+          ++sentUpdates;
+        }
+      }
+      if (!stopSession && item.pendingRating > 0) {
+        const int status = item.pendingStatusId > 0 ? item.pendingStatusId : books.empty() ? 1 : books.front().statusId;
+        error = HardcoverClient::rateBook(item.bookId, item.pendingRating, status);
+        if (error != HardcoverClient::OK)
+          recordFailure(error, HardcoverClient::lastErrorDetail());
+        else if (!HARDCOVER_LINKS.confirmRating(item.path, item.pendingRating))
+          recordFailure(HardcoverClient::STORAGE_ERROR, "");
+        else {
+          ++sentChanges;
+          ++sentUpdates;
+        }
+      }
+    }
+    if (!loadPending()) {
+      setError(HardcoverClient::STORAGE_ERROR);
+      loaded = false;
+      showSyncResult();
       return;
     }
-    if (item.bookId <= 0) {
-      recordFailure(HardcoverClient::API_ERROR, tr(STR_HARDCOVER_NOT_LINKED));
-      continue;
-    }
-    // Read confirmed remote state before writing; keep local pending intent intact.
-    auto error = HardcoverClient::fetchLibrary(books, 1, item.bookId);
-    if (error != HardcoverClient::OK) {
-      recordFailure(error, HardcoverClient::lastErrorDetail());
-      continue;
-    }
-    if (!HARDCOVER_LINKS.cacheLibrary(books)) {
-      recordFailure(HardcoverClient::JSON_ERROR, "");
-      continue;
-    }
-    if (item.pendingStatusId > 0) {
-      error = HardcoverClient::upsertBookStatus(item.bookId, item.pendingStatusId);
-      if (error != HardcoverClient::OK)
-        recordFailure(error, HardcoverClient::lastErrorDetail());
-      else if (!HARDCOVER_LINKS.confirmStatus(item.path, item.pendingStatusId))
-        recordFailure(HardcoverClient::JSON_ERROR, "");
-      else {
-        ++sentChanges;
-        ++sentUpdates;
-      }
-    }
-    if (!stopSession && item.pendingProgress >= 0) {
-      error = HardcoverClient::updateProgress(item.bookId, item.pendingProgress, item.editionId, item.editionPages);
-      if (error != HardcoverClient::OK)
-        recordFailure(error, HardcoverClient::lastErrorDetail());
-      else if (!HARDCOVER_LINKS.confirmProgress(item.path, item.pendingProgress))
-        recordFailure(HardcoverClient::JSON_ERROR, "");
-      else {
-        ++sentChanges;
-        ++sentUpdates;
-      }
-    }
-    if (!stopSession && item.pendingRating > 0) {
-      const int status = item.pendingStatusId > 0 ? item.pendingStatusId : books.empty() ? 1 : books.front().statusId;
-      error = HardcoverClient::rateBook(item.bookId, item.pendingRating, status);
-      if (error != HardcoverClient::OK)
-        recordFailure(error, HardcoverClient::lastErrorDetail());
-      else if (!HARDCOVER_LINKS.confirmRating(item.path, item.pendingRating))
-        recordFailure(HardcoverClient::JSON_ERROR, "");
-      else {
-        ++sentChanges;
-        ++sentUpdates;
-      }
-    }
-  }
-  if (!loadPending()) {
-    setError(HardcoverClient::JSON_ERROR);
-    loaded = false;
-    showSyncResult();
-    return;
+    if (!failed && bookPath.empty() && !pending.empty()) continue;
+    break;
   }
   if (!failed && bookPath.empty())
     refresh(false);
@@ -520,7 +555,7 @@ void HardcoverLibraryActivity::confirmMatch() {
   const auto& item = pending[pendingLookupIndex];
   if (!HARDCOVER_LINKS.setLink(item.path, match.bookId, match.title, match.editionId, match.pages) ||
       !HARDCOVER_LINKS.cacheLibrary(books)) {
-    setError(HardcoverClient::JSON_ERROR);
+    setError(HardcoverClient::STORAGE_ERROR);
     selectingLookup = false;
     loadPending();
     showSyncResult();
@@ -547,14 +582,7 @@ void HardcoverLibraryActivity::setError(const HardcoverClient::Error error, cons
 }
 
 int HardcoverLibraryActivity::pendingChanges() const {
-  int count = 0;
-  for (const auto& item : pending) {
-    count += item.pendingStatusId > 0;
-    count += item.pendingProgress >= 0;
-    count += item.pendingRating > 0;
-    count += !item.pendingLookup.empty();
-  }
-  return count;
+  return static_cast<int>(std::min(pendingChangeCount, size_t(2147483647)));
 }
 
 void HardcoverLibraryActivity::showSyncResult() {
@@ -575,27 +603,30 @@ void HardcoverLibraryActivity::showSyncResult() {
 bool HardcoverLibraryActivity::loadPending() {
   // A scoped sync materializes only this book's queue, rather than allocating
   // strings and vector entries for every other pending book on a C3.
-  return HARDCOVER_LINKS.getPending(pending, bookPath);
+  return HARDCOVER_LINKS.getPending(pending, bookPath, &pendingChangeCount);
 }
 
 void HardcoverLibraryActivity::render(RenderLock&&) {
   renderer.clearScreen();
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const Rect screen = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const Rect header{screen.x, screen.y + metrics.topPadding, screen.width, metrics.headerHeight};
-  GUI.drawHeader(renderer, header,
-                 reviewingLookup    ? tr(STR_HARDCOVER_LINK_BOOK)
-                 : bookPath.empty() ? tr(STR_HARDCOVER_LIBRARY)
-                                    : tr(STR_HARDCOVER_SEND_BOOK));
+  const Rect screen = IntegrationUi::safeArea(renderer);
+  const Rect header = IntegrationUi::headerRect(renderer, mappedInput);
+  IntegrationUi::header(renderer, mappedInput,
+                        reviewingLookup                    ? tr(STR_HARDCOVER_LINK_BOOK)
+                        : bookPath.empty()                 ? tr(STR_HARDCOVER_LIBRARY)
+                        : mode == Mode::BookRefreshNetwork ? tr(STR_HARDCOVER_REFRESH)
+                                                           : tr(STR_HARDCOVER_SEND_BOOK),
+                        false, operation == Operation::Idle);
   int contentTop = header.y + header.height + metrics.verticalSpacing;
-  const int contentBottom = screen.y + screen.height - metrics.buttonHintsHeight - metrics.verticalSpacing;
+  const bool touchAction = reviewingLookup || (syncResultVisible && !bookPath.empty()) || !loaded || books.empty();
+  const int contentBottom = IntegrationUi::contentBottom(renderer, mappedInput, touchAction);
   if (operation != Operation::Idle) {
     renderer.drawCenteredText(UI_10_FONT_ID, contentTop + std::max(0, contentBottom - contentTop) / 2,
                               operation == Operation::Syncing ? tr(STR_HARDCOVER_SYNCING) : tr(STR_LOADING));
     renderer.displayBuffer();
     return;
   }
-  if (syncSummary[0] && !reviewingLookup) {
+  if (syncSummary[0] && !reviewingLookup && bookPath.empty()) {
     const int height = std::max(metrics.tabBarHeight, renderer.getLineHeight(UI_12_FONT_ID) + 8);
     GUI.drawSubHeader(renderer, Rect{screen.x, contentTop, screen.width, height}, syncSummary);
     contentTop += height + metrics.verticalSpacing;
@@ -608,23 +639,36 @@ void HardcoverLibraryActivity::render(RenderLock&&) {
                                     : sentChanges > 0 ? tr(STR_HARDCOVER_AUTO_LINKED)
                                                       : tr(STR_HARDCOVER_NO_CHANGE));
     const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+    if (lastError != HardcoverClient::OK && sentChanges > 0 && contentTop + lineHeight <= contentBottom) {
+      renderer.drawText(UI_10_FONT_ID, screen.x + metrics.contentSidePadding, contentTop,
+                        tr(STR_HARDCOVER_PARTIAL_SYNC), true, EpdFontFamily::BOLD);
+      contentTop += lineHeight + metrics.verticalSpacing;
+    }
     const auto lines =
         renderer.wrappedText(UI_10_FONT_ID, resultText, std::max(1, screen.width - metrics.contentSidePadding * 2), 3);
     for (const auto& line : lines) {
       if (contentTop + lineHeight > contentBottom) break;
-      renderer.drawText(UI_10_FONT_ID, screen.x + metrics.contentSidePadding, contentTop, line.c_str());
+      renderer.drawText(UI_10_FONT_ID, screen.x + metrics.contentSidePadding, contentTop, line.c_str(), true,
+                        EpdFontFamily::BOLD);
       contentTop += lineHeight;
     }
-    contentTop = std::min(contentBottom, contentTop + metrics.verticalSpacing);
+    contentTop += metrics.verticalSpacing;
+    if (contentTop + lineHeight <= contentBottom) {
+      renderer.drawText(UI_10_FONT_ID, screen.x + metrics.contentSidePadding, contentTop, syncSummary);
+      contentTop += lineHeight + metrics.verticalSpacing;
+    }
     const bool retry = !pending.empty() || lastError != HardcoverClient::OK;
     if (!pending.empty()) {
       char remaining[160] = {};
       const auto& item = pending.front();
-      snprintf(remaining, sizeof(remaining), "%s%s%s%s",
-               item.pendingStatusId > 0 ? tr(STR_HARDCOVER_PENDING_STATUS) : "",
-               item.pendingProgress >= 0 ? tr(STR_HARDCOVER_PENDING_PROGRESS) : "",
-               item.pendingRating > 0 ? tr(STR_HARDCOVER_PENDING_RATING) : "",
-               !item.pendingLookup.empty() ? tr(STR_HARDCOVER_PENDING_LINK) : "");
+      const auto append = [&](const char* label) {
+        const size_t used = strlen(remaining);
+        snprintf(remaining + used, sizeof(remaining) - used, "%s%s", used ? ", " : "", label);
+      };
+      if (item.pendingStatusId > 0) append(tr(STR_HARDCOVER_PENDING_STATUS));
+      if (item.pendingProgress >= 0) append(tr(STR_HARDCOVER_PENDING_PROGRESS));
+      if (item.pendingRating > 0) append(tr(STR_HARDCOVER_PENDING_RATING));
+      if (!item.pendingLookup.empty()) append(tr(STR_HARDCOVER_PENDING_LINK));
       const auto pendingLines =
           renderer.wrappedText(UI_10_FONT_ID, remaining, std::max(1, screen.width - metrics.contentSidePadding * 2), 3);
       for (const auto& line : pendingLines) {
@@ -633,12 +677,12 @@ void HardcoverLibraryActivity::render(RenderLock&&) {
         contentTop += lineHeight;
       }
     }
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), retry ? tr(STR_RETRY) : "", "", "");
-    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    IntegrationUi::actions(renderer, mappedInput, tr(STR_BACK), retry ? tr(STR_RETRY) : "");
     renderer.displayBuffer();
     return;
   }
   const Rect content{screen.x, contentTop, screen.width, std::max(0, contentBottom - contentTop)};
+  visibleRows = std::max(1, GUI.getListPageItems(content.height, true));
 
   if (viewingDetails && detailIndex >= 0 && detailIndex < static_cast<int>(books.size())) {
     const auto& book = books[detailIndex];
@@ -680,8 +724,7 @@ void HardcoverLibraryActivity::render(RenderLock&&) {
           return std::string(value);
         },
         false);
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
-    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    IntegrationUi::actions(renderer, mappedInput, tr(STR_BACK));
     renderer.displayBuffer();
     return;
   }
@@ -736,7 +779,10 @@ void HardcoverLibraryActivity::render(RenderLock&&) {
             snprintf(value, sizeof(value), "#%d", match.bookId);
           else {
             if (match.editionId <= 0) return std::string(tr(STR_HARDCOVER_UNKNOWN));
-            snprintf(value, sizeof(value), tr(STR_HARDCOVER_EDITION_VALUE), match.editionId, match.pages);
+            if (match.pages > 0)
+              snprintf(value, sizeof(value), tr(STR_HARDCOVER_EDITION_VALUE), match.editionId, match.pages);
+            else
+              snprintf(value, sizeof(value), "#%d", match.editionId);
           }
           return std::string(value);
         },
@@ -747,8 +793,7 @@ void HardcoverLibraryActivity::render(RenderLock&&) {
       renderer.drawText(UI_10_FONT_ID, x, noteY, line.c_str());
       noteY += lineHeight;
     }
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_CONFIRM), "", "");
-    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    IntegrationUi::actions(renderer, mappedInput, tr(STR_BACK), tr(STR_CONFIRM));
     renderer.displayBuffer();
     return;
   }
@@ -763,18 +808,11 @@ void HardcoverLibraryActivity::render(RenderLock&&) {
     const int textWidth = std::max(1, screen.width - metrics.contentSidePadding * 2);
     int y = contentTop + metrics.verticalSpacing;
     if (lastError == HardcoverClient::NO_TOKEN) {
-      const StrId hints[] = {StrId::STR_HARDCOVER_SETUP_HINT, StrId::STR_HARDCOVER_TOKEN_PATH,
-                             StrId::STR_HARDCOVER_SETUP_HINT_2, StrId::STR_HARDCOVER_SETUP_HINT_3};
-      for (const auto hint : hints) {
-        const int maxLines = std::max(1, (contentBottom - y) / renderer.getLineHeight(UI_10_FONT_ID));
-        const auto lines = renderer.wrappedText(UI_10_FONT_ID, I18N.get(hint), textWidth, maxLines);
-        for (const auto& line : lines) {
-          const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
-          if (y + lineHeight > contentBottom) break;
-          renderer.drawText(UI_10_FONT_ID, textX, y, line.c_str());
-          y += lineHeight;
-        }
-        y += metrics.verticalSpacing;
+      for (const auto& line : renderer.wrappedText(UI_10_FONT_ID, tr(STR_HARDCOVER_NO_ACCOUNT_HINT), textWidth, 3)) {
+        const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID) + 4;
+        if (y + lineHeight > contentBottom) break;
+        renderer.drawText(UI_10_FONT_ID, textX, y, line.c_str());
+        y += lineHeight;
       }
     } else {
       char errorBuffer[128];
@@ -851,10 +889,11 @@ void HardcoverLibraryActivity::render(RenderLock&&) {
                             : loaded       ? StrId::STR_SELECT
                                            : StrId::STR_RETRY;
   const bool canNavigate = selectingLookup || (loaded && (!books.empty() || !pending.empty() || pageOffset > 0));
-  const auto labels = mappedInput.mapLabels(
-      tr(STR_BACK),
-      loaded && books.empty() && pending.empty() && pageOffset == 0 ? tr(STR_RELOAD) : I18N.get(actionLabel),
-      canNavigate ? tr(STR_DIR_UP) : "", canNavigate ? tr(STR_DIR_DOWN) : "");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  const bool touch = mappedInput.hasTouchHardware();
+  const char* action =
+      loaded && books.empty() && pending.empty() && pageOffset == 0 ? tr(STR_RELOAD) : I18N.get(actionLabel);
+  IntegrationUi::actions(renderer, mappedInput, tr(STR_BACK),
+                         touch && loaded && !books.empty() && !reviewingLookup ? "" : action,
+                         !touch && canNavigate ? tr(STR_DIR_UP) : "", !touch && canNavigate ? tr(STR_DIR_DOWN) : "");
   renderer.displayBuffer();
 }

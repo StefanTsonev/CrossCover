@@ -15,6 +15,7 @@ struct Transport {
   size_t (*write)(void*, const uint8_t*, size_t);
   int (*read)(void*, uint8_t*, size_t);
   bool (*connected)(void*);
+  bool (*shouldAbort)(void*) = nullptr;
 };
 struct Source {
   void* context;
@@ -40,9 +41,11 @@ inline Result put(Transport socket, Source source, Clock clock, const std::strin
   response.clear();
   if (!buffer || !capacity || maximumResponse > 8192) return result;
   response.reserve(maximumResponse);
+  const auto cancelled = [&] { return socket.shouldAbort && socket.shouldAbort(socket.context); };
   const auto writeAll = [&](const uint8_t* data, size_t size) {
     uint32_t deadline = clock.now() + timeout;
     while (size) {
+      if (cancelled()) return false;
       const size_t written = socket.write(socket.context, data, size);
       if (written > size) return false;
       if (!written) {
@@ -59,6 +62,7 @@ inline Result put(Transport socket, Source source, Clock clock, const std::strin
   if (!writeAll(reinterpret_cast<const uint8_t*>(headers.data()), headers.size())) return result;
   const uint32_t bodyStarted = clock.now();
   while (result.sent < length) {
+    if (cancelled()) return result;
     const size_t want = std::min(capacity, length - result.sent);
     const int n = source.read(source.context, buffer, want);
     if (n <= 0 || static_cast<size_t>(n) > want || !writeAll(buffer, n)) return result;
@@ -70,6 +74,7 @@ inline Result put(Transport socket, Source source, Clock clock, const std::strin
   const uint32_t deadline = clock.now() + timeout;
   const auto byte = [&]() -> int {
     while (static_cast<int32_t>(clock.now() - deadline) < 0) {
+      if (cancelled()) return -1;
       uint8_t value;
       const int n = socket.read(socket.context, &value, 1);
       if (n == 1) return value;

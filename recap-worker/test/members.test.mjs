@@ -27,7 +27,7 @@ function harness() {
     put: async (k, value) => { data.set(k, structuredClone(value)); },
     delete: async keys => { for (const key of Array.isArray(keys) ? keys : [keys]) data.delete(key); },
     list: async ({prefix = '', limit = 1000} = {}) => new Map([...data].filter(([k]) => k.startsWith(prefix)).sort().slice(0, limit)),
-    setAlarm: async () => {}
+    getAlarm: async () => null, setAlarm: async () => {}
   };
   storage.transaction = fn => fn(storage);
   const env = {GEMINI_API_KEY: 'fixture-only'};
@@ -92,6 +92,29 @@ test('advancing a chapter uploads only the additional compressed member', async 
   const r = await h.send('/v3/recaps', 'POST', recap(p, 2));
   assert.equal(r.status, 200); assert.equal((await r.json()).documents, 2);
   assert.ok(JSON.stringify(calls[0]).includes('SECOND_MEMBER'));
+});
+
+test('explicit recreation generates once per nonce and retry retrieves the same result', async t => {
+  const h = harness(), members = fixture().slice(0, 3), calls = mockModel(t);
+  const p = await upload(h, members);
+  const first = await (await h.send('/v3/recaps', 'POST', recap(p))).json();
+  assert.equal(calls.length, 1);
+  const refreshed = {...recap(p), regenerateId: '0123456789abcdef0123456789abcdef'};
+  let r = await h.send('/v3/recaps', 'POST', refreshed);
+  assert.equal(r.status, 200);
+  const second = await r.json();
+  assert.notEqual(second.id, first.id);
+  assert.equal(calls.length, 2);
+  h.restart();
+  r = await h.send('/v3/recaps', 'POST', refreshed);
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).id, second.id);
+  assert.equal(calls.length, 2, 'lost response/retry must not make another paid generation');
+  assert.ok(second.generatedAt > 1700000000 && second.generatedAt < 10000000000);
+  assert.ok(!JSON.stringify(calls).includes('SECOND_MEMBER'));
+  r = await h.send('/v3/recaps', 'POST', {...recap(p), regenerateId: 'not-a-valid-nonce'});
+  assert.equal(r.status, 422);
+  assert.equal(calls.length, 2);
 });
 
 test('switching books retains earlier uploaded members', async () => {

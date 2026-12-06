@@ -1,29 +1,22 @@
 #pragma once
 #include <ArduinoJson.h>
 
-#include <string>
-
-namespace HardcoverTestStorage {
-inline std::string file;
-inline bool failWrite = false;
-inline int writes = 0;
-inline void reset() {
-  file.clear();
-  failWrite = false;
-  writes = 0;
-}
-}  // namespace HardcoverTestStorage
+#include "HalStorage.h"
 
 class PersistableStoreBase {
  public:
-  static bool readDocFromFile(const char*, JsonDocument& doc) {
-    return !deserializeJson(doc, HardcoverTestStorage::file);
+  static bool readDocFromFile(const char* path, JsonDocument& doc) {
+    FsFile file;
+    if (!Storage.openFileForRead("TEST", path, file)) return false;
+    const auto error = deserializeJson(doc, file);
+    file.close();
+    return !error;
   }
-  static bool writeDocToFileAtomically(const char*, JsonDocument& doc) {
-    if (HardcoverTestStorage::failWrite) return false;
+  static bool writeDocToFileAtomically(const char* path, const JsonDocument& doc) {
+    if (HardcoverTestStorage::failWrite || doc.overflowed()) return false;
     std::string replacement;
     serializeJson(doc, replacement);
-    HardcoverTestStorage::file = std::move(replacement);
+    HardcoverTestStorage::records[path] = std::move(replacement);
     ++HardcoverTestStorage::writes;
     return true;
   }

@@ -5,6 +5,8 @@
 #include <vector>
 
 struct HardcoverLibraryBook {
+  int userBookId = 0;
+  int readId = 0;
   int bookId = 0;
   int statusId = 0;
   float rating = 0;
@@ -37,6 +39,10 @@ class HardcoverClient {
     SERVER_ERROR,
     JSON_ERROR,
     API_ERROR,
+    TIME_ERROR,
+    TLS_ERROR,
+    RESPONSE_TOO_LARGE,
+    STORAGE_ERROR,
   };
 
   static Error authenticate();

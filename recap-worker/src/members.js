@@ -1,4 +1,4 @@
-import {digest, readBounded, reply, validate} from './core.js';
+import {digest, readBounded, reply, validate, scheduleCleanup} from './core.js';
 import {extractPrefixFrom, pathFor, unpackEntry} from './epub.js';
 
 const DAY = 86400000;
@@ -55,14 +55,19 @@ function validateEntries(value) {
 // Count unique not-yet-published hashes across outstanding plans. Two devices
 // requesting the same bytes reserve them once; different bytes cannot spend
 // the same free capacity. Published bytes are already in the book catalogue.
-async function capacity(storage, books, plans, incoming) {
+async function capacity(storage, books, plans, incoming, excludingLegacyDevice = '') {
   const groups = new Map();
   for (const plan of [...plans, incoming]) {
     if (!groups.has(plan.bookId)) groups.set(plan.bookId, new Map());
     const hashes = groups.get(plan.bookId);
     for (const entry of plan.entries) hashes.set(entry.sha, Math.max(hashes.get(entry.sha) || 0, entry.compressed));
   }
-  let total = books.reduce((n, book) => n + book.bytes, 0);
+  // Full-archive v2 reserves declared bytes, including incomplete uploads.
+  // Arbitrary device IDs cannot create a second, unaccounted storage pool.
+  const legacy = [...await storage.list({prefix: 'book:', limit: CACHE_BOOKS + 1})]
+    .filter(([key, book]) => key !== `book:${excludingLegacyDevice}` && book.expires > Date.now());
+  let total = books.reduce((n, book) => n + book.bytes, 0) +
+    legacy.reduce((n, [, book]) => n + book.size, 0);
   const byBook = new Map();
   for (const [id, hashes] of groups) {
     const stored = await storage.get(`member-index3:${id}`) || [];
@@ -71,7 +76,15 @@ async function capacity(storage, books, plans, incoming) {
     for (const [sha, size] of hashes) if (!known.has(sha)) { bytes += size; total += size; ++count; }
     byBook.set(id, {bytes, count});
   }
-  return {total, byBook};
+  return {total, byBook, legacyCount: legacy.length};
+}
+
+export async function canReserveLegacy(storage, device, size) {
+  const books = await storage.get('member-books3') || [];
+  const plans = [...await storage.list({prefix: 'plan3:', limit: MAX_PLANS + 1})]
+    .map(([, plan]) => plan).filter(plan => plan.expires > Date.now());
+  const usage = await capacity(storage, books, plans, {bookId: '', entries: []}, device);
+  return usage.total + size <= CACHE_BYTES && books.length + usage.legacyCount + 1 <= CACHE_BOOKS;
 }
 
 // Metadata is bounded independently of book bytes. SHA-256 is over actual
@@ -123,11 +136,11 @@ export async function planMembers(request, storage, device) {
   }
   for (const old of [...books].sort((a, b) => a.used - b.used)) {
     if (old.id === bookId || pinned.has(old.id)) continue;
-    if (old.expires > now && books.length <= CACHE_BOOKS && usage.total <= CACHE_BYTES) break;
+    if (old.expires > now && books.length + usage.legacyCount <= CACHE_BOOKS && usage.total <= CACHE_BYTES) break;
     const bytes = old.bytes;
     await clearBook(old); usage.total -= bytes;
   }
-  if (books.length > CACHE_BOOKS || usage.total > CACHE_BYTES) return busy();
+  if (books.length + usage.legacyCount > CACHE_BOOKS || usage.total > CACHE_BYTES) return busy();
   const missing = [], mask = entries.map((e, i) => {
     if (memberList.includes(e.sha)) return '0';
     missing.push(i); return '1';
@@ -138,7 +151,7 @@ export async function planMembers(request, storage, device) {
     await tx.put('member-books3', books);
     await tx.put(key, {id, bookId, entries, missing, mask, total, offset: 0, sealed: [], expires: now + DAY});
   });
-  await storage.setAlarm(now + DAY);
+  await scheduleCleanup(storage, now + DAY);
   return reply({status: 'uploading', bookKey: id, missing: mask, offset: 0, total});
 }
 

@@ -7,10 +7,10 @@ Story So Far creates a short recap from the actual text of completed EPUB chapte
 ## User flow
 
 1. Open Story So Far in the reader menu. An existing local recap opens offline.
-2. Otherwise the standard Cancel / Confirm popup describes uploading the required text.
-3. Confirm saves the reading position and uses minimal network boot target 11, releasing the reader before Wi-Fi/TLS on devices without PSRAM.
+2. Otherwise the standard Cancel / Create recap popup names the book and last completed chapter and describes sending the required text online.
+3. Confirm saves the reading position and uses minimal network boot target 13, releasing the reader before Wi-Fi/TLS on devices without PSRAM.
 4. The device shows Preparing book, Uploading book with progress, then Creating recap. Progress redraws are limited to changed percentages at five-second intervals, with immediate stage/completion updates.
-5. The result shows the last completed chapter, a concise AI notice, the recap, and page navigation when needed. Back returns to the saved reader position. Temporary failures offer Retry.
+5. The result shows the last completed chapter, a concise AI notice, the recap, and page navigation when needed. Back returns to the saved reader position. Temporary failures offer Retry. During upload, Cancel stops the transfer; while creating a recap, Back stops waiting because the server may already have accepted the request. Reopening the same request can retrieve its cached result.
 
 ## Transfer architecture (protocol 3)
 
@@ -29,14 +29,16 @@ Each received member is checked against its SHA-256, CRC, declared inflated size
 - **SD:** the existing EPUB, small per-recap JSON caches (at most 8 KiB), a handoff and a non-secret device ID. A temporary descriptor JSON (at most 64 KiB) is removed after the transfer attempt; a power interruption can leave it until the next attempt overwrites it. No extra book or chapter payload copy is written to SD.
 - **Worker member cache:** at most 64 books, 64 MiB of compressed members in total, 8 MiB and 512 member hashes per book. Oldest-used books are evicted when necessary. Book expiry is seven days and is refreshed when a new plan accesses the book. The bounded cache is shared across public devices.
 - **Pending transfers:** at most eight current device plans, each with at most 8 MiB of staged bytes and a 24-hour expiry. Full completed streams release their staging chunks. A request checkpoints every 128 KiB in 16 KiB storage blocks; completed segments survive edge buffering/interruption. A displaced or expired plan is negotiated again on Retry.
-- The cache budgets above cover protocol 3 data. Legacy protocol 2 archives and saved recaps have their own existing seven-day expiry.
+- Protocol 2 archives and protocol 3 published/reserved compressed members share the 64-book / 64 MiB archive budget. Staged protocol 3 chunks and saved recap records have separate bounded expiry; continuous new traffic does not postpone an already scheduled cleanup alarm.
 - XML/XHTML members may inflate to at most 1 MiB each. Extracted narrative may contain at most 768 KiB; `countTokens` rejects inputs above 200,000 tokens. Context is never silently truncated.
-- **Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`)** is asked for 150-220 words, at most 250, in the book language. Output validation accepts 30-300 words and at most 4096 UTF-8 bytes.
+- **Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`)** targets 30?150 words for shorter input and 150?220 for longer input, in the book language. Output validation requires at least 30 word segments for input below 24,000 UTF-16 code units and 100 for longer input, with a maximum of 250 segments and 4096 UTF-8 bytes. Unicode word segmentation also supports languages such as Chinese and Japanese without requiring spaces. Standard XHTML named entities are decoded without fetching external DTDs or allowing entity declarations.
 - A cache miss makes one countTokens request and at most one generation request. Successful results are shared for seven days by the exact validated input, cutoff, model and prompt version. There is no application-imposed daily generation cap. Provider and Cloudflare account quotas remain shared limits.
 
-Chapter mapping currently accepts at most 128 TOC entries and at most 254 spine files before the cutoff. Leading TOC links outside the reading spine are skipped. Unresolved links later in the TOC, duplicate/non-increasing chapter positions, missing titles and unsupported intra-file chapter divisions are rejected. Split chapter groups move the boundary before the whole current chapter.
+Chapter mapping supports at most 254 spine files before the cutoff. Long chapter titles are shortened for display. Leading TOC links outside the reading spine are skipped. Unresolved links later in the TOC, duplicate/non-increasing chapter positions, missing titles and unsupported intra-file chapter divisions are rejected. Split chapter groups move the boundary before the whole current chapter.
 
-Local recap identity includes the protocol, book path, layout identity, member paths and cutoff. If replacing a book in place with different text but identical metadata, clear the affected `/.crosspoint/recap-*.json` cache. Server member identity always uses actual byte hashes.
+Local recap identity includes the prompt/model version, selected ZIP member paths, CRCs, compressed/inflated lengths, compression method, EPUB size and modification time, and cutoff. A normal book replacement at the same path invalidates the recap without clearing reading progress. This fast local fingerprint is not a cryptographic content-integrity check; server member identity always uses actual SHA-256 byte hashes.
+
+A saved recap shows its creation date and follows the selected UI text size. Recreate asks once before generating another version. Its random request nonce is saved atomically: Retry after a lost response reuses the same nonce rather than requesting another generation. The old saved recap is preserved until a complete replacement is written. Recreate uses the shared provider quota again.
 
 ## Public service and setup
 
@@ -67,7 +69,7 @@ All routes are public. Mutation requests carry `X-Recap-Device` (1-32 letters, d
 
 - `POST /v3/plan`: bounded JSON `{entries:[{name,method,compressed,size,crc,sha}]}`. Entry 0 is the container, entry 1 the OPF, followed by completed spine files. Returns `{bookKey,missing,offset,total}`. `missing` is one `0`/`1` character per entry; `total` counts only missing compressed bytes.
 - `PUT /v3/book/<bookKey>/stream/<offset>/<length>`: concatenated missing member bytes in manifest order, at most 1 MiB per request. Non-final boundaries align to 16 KiB. Returns the next durable offset. Binary is used on hardware; `X-Recap-Encoding: base64` is reserved for the desktop shim. Retry queries the plan again and seeks into the logical stream.
-- `POST /v3/recaps`: `{protocol:3,bookKey,cutoff:{spine,href},summarizeThroughChapter,throughTitle}`. Validates cached members and the edition boundary, then returns a cached or newly generated recap.
+- `POST /v3/recaps`: `{protocol:3,bookKey,cutoff:{spine,href},summarizeThroughChapter,throughTitle,regenerateId?}`. The optional lowercase hexadecimal nonce has 16-32 characters and selects an explicit new generation; retries must reuse it. Validates cached members and the edition boundary, then returns a cached or newly generated recap.
 - Legacy `/v2/book` uploads and `/v2/recaps` remain available for installed older firmware. Newly built firmware prepares protocol 3 handoffs; re-enter Story So Far from the reader after updating if an old network handoff was pending.
 - `GET /v1/usage` reports informational usage. `GET /v1/recaps/<id>` and `/viewer#<id>` display saved recaps without a login.
 

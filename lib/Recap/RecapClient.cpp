@@ -15,6 +15,7 @@
 #include <esp_system.h>
 #endif
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -25,7 +26,13 @@ constexpr const char* REQUEST = "/.crosspoint/recap-request.json";
 constexpr const char* CONFIG = "/.crosspoint/recap.json";
 constexpr size_t MAX_REQUEST = 16384;
 constexpr size_t MAX_RESPONSE = 8192;
+Recap::PrepareError lastPrepareError = Recap::PrepareError::Unsupported;
 bool read(const char* path, std::string& out, size_t max) {
+  const std::string backup = std::string(path) + ".bak";
+  if (!Storage.exists(path)) {
+    if (!Storage.exists(backup.c_str())) return false;
+    if (!Storage.rename(backup.c_str(), path)) path = backup.c_str();
+  }
   FsFile file;
   if (!Storage.openFileForRead("RECAP", path, file)) return false;
   if (file.size() > max) {
@@ -49,6 +56,13 @@ bool read(const char* path, std::string& out, size_t max) {
   return true;
 }
 std::string cachePath(const std::string& request) {
+  JsonDocument identity, filter;
+  filter["cacheKey"] = true;
+  if (deserializeJson(identity, request, DeserializationOption::Filter(filter))) return {};
+  const char* key = identity["cacheKey"] | "";
+  if (strlen(key) == 64 && strspn(key, "0123456789abcdef") == 64)
+    return std::string("/.crosspoint/recap-") + key + ".json";
+  // Only an in-progress handoff from older firmware uses the legacy name.
   // Stable 64-bit filename hash on both C3 and desktop; not an auth mechanism.
   uint64_t hash = UINT64_C(14695981039346656037);
   for (const unsigned char byte : request) {
@@ -60,17 +74,34 @@ std::string cachePath(const std::string& request) {
   return std::string("/.crosspoint/recap-") + name + ".json";
 }
 bool write(const std::string& path, const JsonDocument& doc) {
+  if (path.empty() || doc.overflowed()) {
+    LOG_ERR("RECAP", "Refusing incomplete metadata");
+    return false;
+  }
   const std::string temp = path + ".part";
+  const std::string backup = path + ".bak";
   FsFile file;
   if (!Storage.openFileForWrite("RECAP", temp, file)) return false;
-  const bool ok = serializeJson(doc, file) == measureJson(doc);
-  file.flush();
+  const bool ok = serializeJson(doc, file) == measureJson(doc) && file.sync();
   file.close();
-  if (!ok || !Storage.rename(temp.c_str(), path.c_str())) {
-    LOG_ERR("RECAP", "Could not publish metadata/cache");
+  if (!ok) {
+    Storage.remove(temp.c_str());
+    LOG_ERR("RECAP", "Metadata write failed");
+    return false;
+  }
+  const bool previous = Storage.exists(path.c_str());
+  if (previous && ((Storage.exists(backup.c_str()) && !Storage.remove(backup.c_str())) ||
+                   !Storage.rename(path.c_str(), backup.c_str()))) {
     Storage.remove(temp.c_str());
     return false;
   }
+  if (!ok || !Storage.rename(temp.c_str(), path.c_str())) {
+    LOG_ERR("RECAP", "Could not publish metadata/cache");
+    if (previous && !Storage.rename(backup.c_str(), path.c_str())) LOG_ERR("RECAP", "Could not restore cache backup");
+    Storage.remove(temp.c_str());
+    return false;
+  }
+  if (previous && !Storage.remove(backup.c_str())) LOG_ERR("RECAP", "Could not remove completed cache backup");
   return true;
 }
 struct TemporaryPlan {
@@ -160,6 +191,10 @@ std::string uploadBook(Recap::Session& session, JsonDocument& input, Recap::Prog
     selected += entry.compressed;
     Recap::ContentHash hash;
     for (size_t remaining = entry.compressed; remaining;) {
+      if (session.cancelled()) {
+        book.close();
+        return "cancelled";
+      }
       const size_t want = std::min(Recap::Session::BUFFER_SIZE, remaining);
       const int n = book.read(session.scratch(), want);
       if (n != static_cast<int>(want)) {
@@ -287,12 +322,23 @@ std::string uploadBook(Recap::Session& session, JsonDocument& input, Recap::Prog
 }  // namespace
 
 bool Recap::prepare(Epub& epub, int currentSpine) {
-  if (Storage.exists(REQUEST) && !Storage.remove(REQUEST)) {
-    LOG_ERR("RECAP", "Could not clear previous handoff");
-    return false;
+  lastPrepareError = PrepareError::Unsupported;
+  std::string previousKey, previousRefresh;
+  if (Storage.exists(REQUEST)) {
+    FsFile previous;
+    if (Storage.openFileForRead("RECAP", REQUEST, previous)) {
+      JsonDocument doc, filter;
+      filter["cacheKey"] = true;
+      filter["regenerateId"] = true;
+      if (!deserializeJson(doc, previous, DeserializationOption::Filter(filter))) {
+        previousKey = doc["cacheKey"] | "";
+        previousRefresh = doc["regenerateId"] | "";
+      }
+      previous.close();
+    }
   }
   const int count = epub.getTocItemsCount();
-  if (count <= 0 || count > 128) {
+  if (count <= 0) {
     LOG_ERR("RECAP", "Unsupported TOC count=%d currentSpine=%d", count, currentSpine);
     return false;
   }
@@ -306,6 +352,7 @@ bool Recap::prepare(Epub& epub, int currentSpine) {
   doc["path"] = epub.getPath();
   // Include layout identity in the local cache key, without sending the TOC.
   doc["contentSize"] = epub.getBookSize();
+  doc["bookTitle"] = epub.getTitle();
   int through = -1, previous = -1, previousToc = -1, chapterStart = -1;
   std::string lastTitle, previousTitle;
   for (int i = 0; i < count; ++i) {
@@ -319,7 +366,7 @@ bool Recap::prepare(Epub& epub, int currentSpine) {
       continue;
     }
     // Anchor-level TOCs cannot be safely mapped to the current spine alone.
-    if (toc.spineIndex < 0 || toc.spineIndex <= previous || toc.title.empty() || toc.title.size() > 160) {
+    if (toc.spineIndex < 0 || toc.spineIndex <= previous || toc.title.empty()) {
       LOG_ERR("RECAP", "Unsupported TOC entry=%d spine=%d previous=%d titleBytes=%u currentSpine=%d groupFirst=%d", i,
               toc.spineIndex, previous, static_cast<unsigned>(toc.title.size()), currentSpine, first);
       return false;
@@ -336,6 +383,7 @@ bool Recap::prepare(Epub& epub, int currentSpine) {
     previousToc = i;
   }
   if (through < 0 || chapterStart <= 0) {
+    lastPrepareError = PrepareError::NoCompletedChapter;
     LOG_ERR("RECAP", "No completed chapter: currentSpine=%d groupFirst=%d chapterStart=%d through=%d", currentSpine,
             first, chapterStart, through);
     return false;
@@ -343,6 +391,11 @@ bool Recap::prepare(Epub& epub, int currentSpine) {
   doc["cutoff"]["spine"] = chapterStart;
   doc["cutoff"]["href"] = epub.getSpineItem(chapterStart).href;
   doc["summarizeThroughChapter"] = through;
+  if (lastTitle.size() > 160) {
+    size_t end = 160;
+    while ((static_cast<unsigned char>(lastTitle[end]) & 0xC0) == 0x80) --end;
+    lastTitle.resize(end);
+  }
   doc["throughTitle"] = lastTitle;
   // Keep the actual OPF and container so the server independently validates
   // spine order and cutoff. Content after the current chapter is never copied.
@@ -355,16 +408,111 @@ bool Recap::prepare(Epub& epub, int currentSpine) {
   members.add("META-INF/container.xml");
   members.add(package);
   for (int i = 0; i < chapterStart; ++i) members.add(epub.getSpineItem(i).href);
+  if (doc.overflowed() || measureJson(doc) > MAX_REQUEST) {
+    lastPrepareError = PrepareError::LowMemory;
+    LOG_ERR("RECAP", "Could not allocate completed-member metadata");
+    return false;
+  }
+
+  // Validate local headers and fingerprint selected member names/CRC/sizes in
+  // one directory pass. This detects ordinary same-path replacements without
+  // reading every image/font byte. It is cache identity, not authentication;
+  // the server still verifies SHA-256 over the actual uploaded bytes.
+  struct Fingerprint {
+    JsonArrayConst paths;
+    Recap::ContentHash hash;
+    std::array<uint8_t, 32> seen{};
+    size_t found = 0;
+  } fingerprint{members};
+  fingerprint.hash.add(RecapDefaults::CACHE_VERSION, strlen(RecapDefaults::CACHE_VERSION));
+  ZipFile zip(epub.getPath());
+  const bool validated = zip.visitRawEntries(
+      &fingerprint,
+      [](void* context, std::string_view name, const ZipFile::RawEntry& entry) {
+        auto& f = *static_cast<Fingerprint*>(context);
+        for (size_t i = 0; i < f.paths.size(); ++i) {
+          if (name != f.paths[i].as<const char*>()) continue;
+          if (f.seen[i / 8] & (1u << (i % 8))) return false;
+          f.seen[i / 8] |= 1u << (i % 8);
+          ++f.found;
+          f.hash.add(name.data(), name.size());
+          char identity[96];
+          const int count = snprintf(identity, sizeof(identity), "|%lu|%lu|%lu|%u|",
+                                     static_cast<unsigned long>(entry.crc), static_cast<unsigned long>(entry.size),
+                                     static_cast<unsigned long>(entry.compressed), entry.method);
+          f.hash.add(identity, static_cast<size_t>(count));
+        }
+        return true;
+      },
+      [](void* context, std::string_view name) {
+        for (JsonVariantConst path : static_cast<Fingerprint*>(context)->paths)
+          if (name == path.as<const char*>()) return true;
+        return false;
+      });
+  zip.close();
+  if (!validated || fingerprint.found != members.size()) {
+    LOG_ERR("RECAP", "Could not fingerprint completed members");
+    return false;
+  }
+  FsFile stat;
+  if (!Storage.openFileForRead("RECAP", epub.getPath(), stat)) {
+    lastPrepareError = PrepareError::SaveFailed;
+    return false;
+  }
+  const uint64_t fileSize = stat.fileSize64();
+  const uint32_t modified = stat.modificationTime();
+  stat.close();
+  char boundary[96];
+  const int countBytes = snprintf(boundary, sizeof(boundary), "|%d|%d|%llu|%lu|", chapterStart, through,
+                                  static_cast<unsigned long long>(fileSize), static_cast<unsigned long>(modified));
+  fingerprint.hash.add(boundary, static_cast<size_t>(countBytes));
+  const char* cutoff = doc["cutoff"]["href"] | "";
+  fingerprint.hash.add(cutoff, strlen(cutoff));
+  char cacheKey[65];
+  fingerprint.hash.finish(cacheKey);
+  doc["cacheKey"] = cacheKey;
+  if (previousKey == cacheKey && !previousRefresh.empty() && previousRefresh.size() <= 32)
+    doc["regenerateId"] = previousRefresh;
 
   if (doc.overflowed() || measureJson(doc) > MAX_REQUEST) {
+    if (doc.overflowed()) lastPrepareError = PrepareError::LowMemory;
     LOG_ERR("RECAP", "Chapter handoff exceeds metadata limit");
     return false;
   }
   const bool saved = write(REQUEST, doc);
+  lastPrepareError = saved ? PrepareError::None : PrepareError::SaveFailed;
   if (!saved) LOG_ERR("RECAP", "Could not save chapter handoff to SD");
   return saved;
 }
+Recap::PrepareError Recap::prepareError() { return lastPrepareError; }
 bool Recap::hasRequest() { return Storage.exists(REQUEST); }
+std::string Recap::bookTitle() {
+  FsFile file;
+  if (!Storage.openFileForRead("RECAP", REQUEST, file)) return {};
+  JsonDocument doc, filter;
+  filter["bookTitle"] = true;
+  const auto error = deserializeJson(doc, file, DeserializationOption::Filter(filter));
+  file.close();
+  return error ? std::string{} : doc["bookTitle"] | std::string{};
+}
+bool Recap::requestRefresh() {
+  std::string raw;
+  JsonDocument doc;
+  if (!read(REQUEST, raw, MAX_REQUEST) || deserializeJson(doc, raw)) return false;
+  if (doc["regenerateId"].is<const char*>()) return true;
+  char id[33];
+#ifdef SIMULATOR
+  snprintf(id, sizeof(id), "%08lx%08lx", static_cast<unsigned long>(millis()), static_cast<unsigned long>(rand()));
+#else
+  snprintf(id, sizeof(id), "%08lx%08lx%08lx%08lx", static_cast<unsigned long>(esp_random()),
+           static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()),
+           static_cast<unsigned long>(esp_random()));
+#endif
+  // Kept across a failed attempt. An explicit refresh generates at most once;
+  // retrying it retrieves the same server record instead of charging twice.
+  doc["regenerateId"] = id;
+  return write(REQUEST, doc);
+}
 std::string Recap::scopeTitle() {
   FsFile file;
   if (!Storage.openFileForRead("RECAP", REQUEST, file)) return {};
@@ -375,14 +523,25 @@ std::string Recap::scopeTitle() {
   if (error) return {};
   return doc["throughTitle"] | "";
 }
-bool Recap::loadCached(std::string& summary) {
+bool Recap::hasPendingRefresh() {
+  FsFile file;
+  if (!Storage.openFileForRead("RECAP", REQUEST, file)) return false;
+  JsonDocument doc, filter;
+  filter["regenerateId"] = true;
+  const auto error = deserializeJson(doc, file, DeserializationOption::Filter(filter));
+  file.close();
+  return !error && doc["regenerateId"].is<const char*>();
+}
+bool Recap::loadCached(std::string& summary, uint32_t* generatedAt, bool allowPrevious) {
   std::string request, raw;
   if (!read(REQUEST, request, MAX_REQUEST)) return false;
   const auto path = cachePath(request);
   JsonDocument input, filter;
   filter["summarizeThroughChapter"] = true;
+  filter["regenerateId"] = true;
   if (deserializeJson(input, request, DeserializationOption::Filter(filter))) return false;
   const int through = input["summarizeThroughChapter"] | -1;
+  if (!allowPrevious && input["regenerateId"].is<const char*>()) return false;
   // Release metadata before loading a response while the EPUB is still open.
   request.clear();
   request.shrink_to_fit();
@@ -392,9 +551,13 @@ bool Recap::loadCached(std::string& summary) {
       doc["status"] != "ready" || !doc["summary"].is<const char*>())
     return false;
   summary = doc["summary"].as<const char*>();
+  if (generatedAt) *generatedAt = doc["generatedAt"] | 0u;
   return !summary.empty() && summary.size() <= 4096;
 }
-std::string Recap::generate(Progress progress, void* context, uint32_t* retryAfter) {
+std::string Recap::generate(Progress progress, void* context, uint32_t* retryAfter, Abort abort,
+                            bool* generationSubmitted) {
+  if (generationSubmitted) *generationSubmitted = false;
+  if (abort && abort(context)) return "cancelled";
   if (retryAfter) *retryAfter = 0;
   std::string request, configuration, ca;
   if (!read(REQUEST, request, MAX_REQUEST)) return "invalid_request";
@@ -445,21 +608,28 @@ std::string Recap::generate(Progress progress, void* context, uint32_t* retryAft
     return "not_configured";
   if (ESP.getFreeHeap() < 55000 || ESP.getMaxAllocHeap() < 24000) return "low_memory";
 #ifndef SIMULATOR
-  if (!halClock.syncSystemTimeFromNTP()) return "network_error";
+  if (!halClock.ensureSystemTimeForTls()) return "clock_error";
 #endif
   Recap::Session session(url, ca, deviceId);
+  session.setAbortCallback(abort, context);
   if (!session.init()) return "low_memory";
   const auto uploaded = uploadBook(session, input, progress, context);
-  if (uploaded != "ready") return uploaded;
+  if (uploaded != "ready") return session.cancelled() ? "cancelled" : uploaded;
   if (progress) progress(context, 0, 0);
   std::string payload;
+  input.remove("cacheKey");
+  input.remove("bookTitle");
   serializeJson(input, payload);
   input.clear();
   const std::string temp = destination + ".part";
   MemorySource source{reinterpret_cast<const uint8_t*>(payload.data()), payload.size()};
   std::string raw;
+  if (generationSubmitted) *generationSubmitted = true;
   const int status =
       session.request("POST", "/v3/recaps", {&source, MemorySource::read}, payload.size(), raw, false, MAX_RESPONSE);
+  const bool wasCancelled = session.cancelled();
+  session.close();
+  if (wasCancelled) return "cancelled";
   if (status < 0) {
     LOG_ERR("RECAP", "Incomplete recap response");
     return "network_error";
@@ -486,10 +656,17 @@ std::string Recap::generate(Progress progress, void* context, uint32_t* retryAft
       strlen(doc["summary"].as<const char*>()) > 0 && strlen(doc["summary"].as<const char*>()) <= 4096) {
     // SD rename does not replace an existing file. Existing ready caches are
     // normally returned offline before this network path is reached.
-    if ((Storage.exists(destination.c_str()) && !Storage.remove(destination.c_str())) || !write(destination, doc)) {
+    if (!write(destination, doc)) {
       LOG_ERR("RECAP", "Could not publish validated recap");
       Storage.remove(temp.c_str());
       return "storage_error";
+    }
+    std::string original;
+    JsonDocument handoff;
+    if (!read(REQUEST, original, MAX_REQUEST) || deserializeJson(handoff, original)) return "storage_error";
+    if (!handoff["regenerateId"].isNull()) {
+      handoff.remove("regenerateId");
+      if (!write(REQUEST, handoff)) return "storage_error";
     }
     return "ready";
   }

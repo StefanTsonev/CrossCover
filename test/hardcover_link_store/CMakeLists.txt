@@ -1,6 +1,7 @@
 add_executable(HardcoverBookLinkStoreTest
   HardcoverBookLinkStoreTest.cpp
   ${REPO_ROOT}/lib/Hardcover/HardcoverBookLinkStore.cpp
+  ${REPO_ROOT}/lib/Hardcover/HardcoverLinkStorage.cpp
 )
 target_include_directories(HardcoverBookLinkStoreTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/stubs

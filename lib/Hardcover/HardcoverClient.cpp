@@ -7,6 +7,7 @@
 #include <ArduinoJsonStringCompat.h>
 #endif
 #include <Logging.h>
+#include <Memory.h>
 #include <WiFi.h>
 #ifdef SIMULATOR
 #include <HTTPClient.h>
@@ -23,6 +24,8 @@
 #include <ctime>
 
 #include "HardcoverCredentialStore.h"
+#include "HardcoverTls.h"
+#include "Isbn.h"
 
 int HardcoverClient::lastHttpCode = 0;
 int HardcoverClient::lastTransportError = 0;
@@ -31,105 +34,6 @@ namespace {
 constexpr char API_URL[] = "https://api.hardcover.app/v1/graphql";
 constexpr uint32_t MIN_HEAP_FOR_TLS = 55000;
 constexpr uint32_t MIN_MAX_ALLOC_FOR_TLS = 24000;
-#if 0
-// Retained temporarily for reference while the CA-bundle path is verified.
-static const char HARDCOVER_GENERATION_YR1[] = R"CERT(-----BEGIN CERTIFICATE-----
-MIIE2zCCAsOgAwIBAgIRAKICU/FfJpHAXcHOE7m8yk4wDQYJKoZIhvcNAQELBQAw
-LjELMAkGA1UEBhMCVVMxDTALBgNVBAoTBElTUkcxEDAOBgNVBAMTB1Jvb3QgWVIw
-HhcNMjUwOTAzMDAwMDAwWhcNMjgwOTAyMjM1OTU5WjAzMQswCQYDVQQGEwJVUzEW
-MBQGA1UEChMNTGV0J3MgRW5jcnlwdDEMMAoGA1UEAxMDWVIxMIIBIjANBgkqhkiG
-9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoVi8X2xCYgMXvJxNPKp/oF13UMgmPABB07VC
-LNDtoXmt9luEZNJSBV10VyT1Pz6LD8Zq1d2gc43WNl1AdRrj4sEnazbOiz0nPpmG
-Bp2hui49oZtDIY6wdKeZAi5BbNU20CH6RSBBMLSQ9cXrH8dxdv4PAJ45ssGML68U
-SE3BsjC2a6cAN9L5CgXVIQi5tfNiTPoFZZ3S0OlXqLmmtdV95udWAb5b6e/F49Di
-CsH0Y00Ag72BVIb1hzynmKe+X0mERBTtsb3BwmpV9ipeBjMLoR/D9cHxHQCWoi5l
-TmXwY015J5rGelz1nZjJuxc2kioaX29XJBnhMkP531rSdG5uMwIDAQABo4HuMIHr
-MA4GA1UdDwEB/wQEAwIBhjATBgNVHSUEDDAKBggrBgEFBQcDATASBgNVHRMBAf8E
-CDAGAQH/AgEAMB0GA1UdDgQWBBQfLzW+RhSCzUCxrnksVXj699Ro+zAfBgNVHSME
-GDAWgBTe51tg0CJtQCh9Pw0B/qS1UrRRlDAyBggrBgEFBQcBAQQmMCQwIgYIKwYB
-BQUHMAKGFmh0dHA6Ly95ci5pLmxlbmNyLm9yZy8wEwYDVR0gBAwwCjAIBgZngQwB
-AgEwJwYDVR0fBCAwHjAcoBqgGIYWaHR0cDovL3lyLmMubGVuY3Iub3JnLzANBgkq
-hkiG9w0BAQsFAAOCAgEA0+zvMq3kHig1ddTmmm+RibTr9/RpX7k4buanMMRqbV/y
-IvP82zAHN3mvaw+cASuVsdpd0ikjhr4hnhJQLQOzOp2ccKrsdGOAgo0vddeISFAq
-EWEV4lmUM3vFF796up+bSgmJ1u6RupDCMxDgF8M3eLvGuj6L0lu3zkQ0KuQLnKxL
-tB0oQqn1Idg5CuuGpMvQzk29Pa3D/qHurc0EIM9SxukQuJqq63lxsYyRQFU8yMBO
-hq1w5LbfaWNRrz1uklOfI/pYkAb2E2MTZrAMQkBIE2S8Jt1F8gRc96o/xOsrgvSk
-a84AisX6xq1lz1Z7jGvrnXc4TMcjxZTjiTaihcYI1JIXZiLtEMSCa5l3cu8YWd6z
-dLRQlqRdclVjuQfNHawRJ6GWlkK0QJosivTKwdBw3KxEtzGo8yMHERbsy57gP1UX
-HOMcmZYQC0gtyR3SxfenIM/MxC3Ia2Ypab/kQ/CTnlIn2KQ5JUC6NYrGCbhFN9bp
-5lKJStEwCUnLpntcrXk5XVDCNv/5RyWpRThkGOV7GetKkQ0qAY8hCzWK6oqnAhDZ
-cjlYVdWfqOw3DIOX6EDNBgAqHarRVxyF9QZdOaXSyPJ0ueD2BYJEBgaCGQ8rAaU/
-Qc123V5LTXDZW4CcsPBDyhy4v+c8hClAyw/IkJlfBqxB9D+/wvIMHgECZ4ptP6o=
------END CERTIFICATE-----
-)CERT";
-
-static const char HARDCOVER_GENERATION_YR2[] = R"CERT(-----BEGIN CERTIFICATE-----
-MIIE2jCCAsKgAwIBAgIQTr0klH4k05SALYSlL9WzGTANBgkqhkiG9w0BAQsFADAu
-MQswCQYDVQQGEwJVUzENMAsGA1UEChMESVNSRzEQMA4GA1UEAxMHUm9vdCBZUjAe
-Fw0yNTA5MDMwMDAwMDBaFw0yODA5MDIyMzU5NTlaMDMxCzAJBgNVBAYTAlVTMRYw
-FAYDVQQKEw1MZXQncyBFbmNyeXB0MQwwCgYDVQQDEwNZUjIwggEiMA0GCSqGSIb3
-DQEBAQUAA4IBDwAwggEKAoIBAQDZ0LxwBppqh84luqMerV/eeL/fXQ7mLQQv1Lnp
-WKZbyvGpx6wh6AfnslAnF6ewTkcHA+gSOoBvm3Dfm06AuGiF+KRut4fAcowqnAQQ
-CW98+QPP/eOv/wug7Iyk4NkOxf2I6g2f55T6nJoOTLFcukeRq80JGQEYan+dPFr9
-OGUgQK2hGKgNkW87pappsOAuUJcroYhRt5uUis4qaZireiseu32gzDJNBAiKtsvd
-6HX4v25bpkRNcS/B/Gtc9kVbUpD+2PLPxdei3Tim55k4tfAEXwD2qyiPTxrTNq6l
-N+AMr5g2c1dNqkOTwjxeV6L5lpP1rGiYvLnRaPlOqyZRPW+5AgMBAAGjge4wgesw
-DgYDVR0PAQH/BAQDAgGGMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBIGA1UdEwEB/wQI
-MAYBAf8CAQAwHQYDVR0OBBYEFEAVLSZ57TIgnt+ach3WMh+BDIEMMB8GA1UdIwQY
-MBaAFN7nW2DQIm1AKH0/DQH+pLVStFGUMDIGCCsGAQUFBwEBBCYwJDAiBggrBgEF
-BQcwAoYWaHR0cDovL3lyLmkubGVuY3Iub3JnLzATBgNVHSAEDDAKMAgGBmeBDAEC
-ATAnBgNVHR8EIDAeMBygGqAYhhZodHRwOi8veXIuYy5sZW5jci5vcmcvMA0GCSqG
-SIb3DQEBCwUAA4ICAQB0ZUQWZ9/Yn9COEpo+JfecMnB0h0vwDm/M66IqXqw3LoaL
-mx9lZvRTeDIS67PUeI3yCA2W6PKRD0/FE/G57lOmS+Xy5AaaL00ICGOqjNcCaMWW
-8o8nevHOd4i4lqgtznE/28QwlcdJyF8yBiWHpnyjhEpmNWJURgOCOg2xpwRMBCsj
-MScqYPtOhBeuYQvSwAEeTML2Ukh6uGuX4E14q65Ja8cdjF5bAldnP1eE4FBaAwsZ
-G2fOqqrKV03Y85Nw2btedP1AtliQuJZs/Jo/gXxXdc7LrH3McgnpnbTiAncX7yES
-hP6kzQejllqMCIt52HOjxDGWafS7Xw+DKwqmH+Eqy8dcbOuag/1AYlQoKNVK3F5q
-Hh6tEDiMqQcLIibGKteE6iHo4A/bIScbzrhXUYuism42ZYzmc48FMVIH3qy4L84E
-TdAH2gtxw0PAhvRVXp8HP7wfngpzsN/8xOTpeRSbM4+Qbc56G6+Bifmv6sk1ieQb
-NA3wJdl4DDUuQSV8hBgx6zoI1ZSGORprDFux7c6rhc77QZMSRrEgomBeklervEve
-86ylWmZ3WWHV6RLMi8xNvjd71r4EPIGgY7BZU/VPBkq+uA7Gb6mbJnFgV43uh3xy
-LRFgxIAphIukwTGSMZZR+AI+Qnp0BYTWovHXozOf3H8r6hozEoT02JHn0AeTfA==
------END CERTIFICATE-----
-)CERT";
-
-static const char HARDCOVER_GENERATION_YR3[] = R"CERT(-----BEGIN CERTIFICATE-----
-MIIE2jCCAsKgAwIBAgIQdv2+nJw5pmI1PsQaDsOT/jANBgkqhkiG9w0BAQsFADAu
-MQswCQYDVQQGEwJVUzENMAsGA1UEChMESVNSRzEQMA4GA1UEAxMHUm9vdCBZUjAe
-Fw0yNTA5MDMwMDAwMDBaFw0yODA5MDIyMzU5NTlaMDMxCzAJBgNVBAYTAlVTMRYw
-FAYDVQQKEw1MZXQncyBFbmNyeXB0MQwwCgYDVQQDEwNZUjMwggEiMA0GCSqGSIb3
-DQEBAQUAA4IBDwAwggEKAoIBAQDJS0+QyfrZm8U0nXugJKg+3nraHoxKN9NOsGvH
-T9NtcdgThWuj6gizDMqn9VQilyPJ+qKK7rjgBM/XK3ogx61EPbgQY8LiVNn4nsmR
-1UFUdalb/cL/mYtXo3lu3qop7k6Ol+pOLzvlBINhl+Mq7l9VxUCM717UpYumNKxG
-NRjALGg5H16C93UQlW8KgRpW58fY5Be3cLqv24bbKRFisb7S/HPA967pW6rAO/DF
-FKbi35NfHKEG0jIGqxtsbYbK+/0qe2147p9oUO/SNcuaT9poLFWKmcY90UR0hXKy
-+qiR6Kv7/e5gCK/BGkjLXM1AfX1CRDwOiIPPsK+RJOIj00ilAgMBAAGjge4wgesw
-DgYDVR0PAQH/BAQDAgGGMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBIGA1UdEwEB/wQI
-MAYBAf8CAQAwHQYDVR0OBBYEFGllKfkz+Am2QtXh87W1nR9feiJ8MB8GA1UdIwQY
-MBaAFN7nW2DQIm1AKH0/DQH+pLVStFGUMDIGCCsGAQUFBwEBBCYwJDAiBggrBgEF
-BQcwAoYWaHR0cDovL3lyLmkubGVuY3Iub3JnLzATBgNVHSAEDDAKMAgGBmeBDAEC
-ATAnBgNVHR8EIDAeMBygGqAYhhZodHRwOi8veXIuYy5sZW5jci5vcmcvMA0GCSqG
-SIb3DQEBCwUAA4ICAQCNj5bxci8knkGgfw3qSv0KbbjZpmKUgZzgYYW6EpiFj4Bx
-8CTQ79RCEuitFdGFOvG9xfQdWArQlaO/bsmNcsz0D9wiuwxc9RCo6JC4BKRMcmKE
-fRiLzHWwHZfUj0sCAY0yBryOGL80J3sD2C3mjAFwV2mVIeuVKOhQeTcstVceW97+
-38AC+juHSq+xu/HuCbX0LgTzMzh8RYy8OtO80IFE2v8qAEDIK2PYoQp27nwftAIC
-AtOoGzqHDJqPWeiSTQgt1ndRgGAmV7H0HssX66i8naQFlsiidol4goFYEVMVJArp
-g2X5NyumCCX/aSnXKgp8leQ6XoVQz0VI6+k1a0goPUJB7xp67BkCxkwJamDOMpQL
-xpdTPI2Z1TO2BuEyzBd8DC/yfm1+rvMCRG3AX44f0ra2ueiM7cdRvzcE+b3c2fun
-1n/4xzigiimm8Rzs6Cc0A59mt3XhruOe+zGIXtJgn0wf9XfJhKdKcdEH5VNhFapn
-Gc9Tm+fd4n5Qojd7W2CwdBUBgwYIt4Cqxqr2OEf7/k1Xm8eplMQlhwySs/hM0dY6
-csOPNIXeJm1YsnJyxUGvKRWjOn+vC9k1SXilnnwhcIs9Pp9e5bckYAnB79VJXN/L
-8X8xt/9Qm2xmKKe/xzKA+oRvWKofeFGKU7hcnFbyUwlCu0d+JkgWxQu4x4drcQ==
------END CERTIFICATE-----
-)CERT";
-
-static const char* const HARDCOVER_GENERATION_Y_CERTS[HARDCOVER_YR_CERT_COUNT] = {
-    HARDCOVER_GENERATION_YR1,
-    HARDCOVER_GENERATION_YR2,
-    HARDCOVER_GENERATION_YR3,
-};
-uint8_t preferredHardcoverCertIndex = 0;
-#endif
 char lastErrorDetailBuffer[96] = "";
 
 struct UserBookRecord {
@@ -139,6 +43,14 @@ struct UserBookRecord {
   int readId = 0;
   int statusId = 0;
 };
+// One foreground session owns one small snapshot and one TLS connection.
+// No book collection or response body is retained between requests.
+UserBookRecord sessionRecord;
+int sessionBookId = 0;
+int sessionUserId = 0;
+#ifndef SIMULATOR
+std::unique_ptr<freeink::SecureHttpClient> sessionHttp;
+#endif
 
 void setLastErrorDetail(const char* detail) {
   snprintf(lastErrorDetailBuffer, sizeof(lastErrorDetailBuffer), "%s", detail ? detail : "");
@@ -232,7 +144,7 @@ HardcoverClient::Error parseAuth(const char* body) {
     HARDCOVER_STORE.setUserInfo(previousUserId, previousUsername);
     LOG_ERR("HDC", "Authentication succeeded but credentials could not be saved");
     setLastErrorDetail("Could not save authenticated user to SD card");
-    return HardcoverClient::SERVER_ERROR;
+    return HardcoverClient::STORAGE_ERROR;
   }
   return HardcoverClient::OK;
 }
@@ -297,6 +209,10 @@ HardcoverClient::Error parseUserBookRecord(const char* body, UserBookRecord& out
     return HardcoverClient::API_ERROR;
   }
 
+  if (!doc["data"]["user_books"].is<JsonArray>()) {
+    setLastErrorDetail("User book response missing array");
+    return HardcoverClient::API_ERROR;
+  }
   JsonObject userBook = doc["data"]["user_books"][0];
   outRecord.id = userBook["id"] | 0;
   outRecord.statusId = userBook["status_id"] | 0;
@@ -333,14 +249,20 @@ HardcoverClient::Error parseLibrary(const char* body, std::vector<HardcoverLibra
   }
 
   JsonArray books = doc["data"]["user_books"].as<JsonArray>();
+  if (books.isNull()) {
+    setLastErrorDetail("Library response missing array");
+    return HardcoverClient::API_ERROR;
+  }
   outBooks.clear();
   outBooks.reserve(books.size());
   for (JsonObject item : books) {
     HardcoverLibraryBook book;
+    book.userBookId = item["id"] | 0;
     book.statusId = item["status_id"] | 0;
     book.rating = item["rating"] | 0.0f;
     JsonArray reads = item["user_book_reads"].as<JsonArray>();
     if (!reads.isNull() && reads.size() > 0) {
+      book.readId = reads[0]["id"] | 0;
       book.progressPages = reads[0]["progress_pages"] | 0;
     }
     JsonObject bookObj = item["book"];
@@ -561,7 +483,10 @@ String makeBody(const char* query) {
   JsonDocument doc;
   doc["query"] = query;
   String body;
-  serializeJson(doc, body);
+  if (doc.overflowed() || serializeJson(doc, body) != measureJson(doc)) {
+    LOG_ERR("HDC", "Could not serialize complete GraphQL request");
+    return String();
+  }
   return body;
 }
 
@@ -591,6 +516,10 @@ HardcoverClient::Error postGraphql(const char* query, String& responseBody) {
   HardcoverClient::lastTransportError = httpCode < 0 ? httpCode : 0;
   responseBody = http.getString();
   http.end();
+  if (responseBody.length() > 16384) {
+    responseBody = String();
+    return HardcoverClient::RESPONSE_TOO_LARGE;
+  }
 
   if (httpCode == 200) return HardcoverClient::OK;
   if (httpCode == 401 || httpCode == 403) {
@@ -618,24 +547,15 @@ HardcoverClient::Error postGraphql(const char* query, String& responseBody) {
     setLastErrorDetail("WiFi not connected");
     return HardcoverClient::NETWORK_ERROR;
   }
-  bool clockValid = true;
-#if !defined(SIMULATOR)
-  const time_t now = time(nullptr);
-  struct tm timeInfo{};
-  gmtime_r(&now, &timeInfo);
-  clockValid = timeInfo.tm_year >= 120;  // 2020 or newer
-#endif
-  if (!clockValid) {
-    LOG_INF("HDC", "System clock is not valid; synchronizing time before TLS");
-    if (!halClock.syncSystemTimeFromNTP()) {
-      LOG_ERR("HDC", "System clock synchronization failed before TLS");
-      setLastErrorDetail("System time sync failed");
-      return HardcoverClient::NETWORK_ERROR;
-    }
+  if (!halClock.ensureSystemTimeForTls()) {
+    setLastErrorDetail("System time sync failed");
+    return HardcoverClient::TIME_ERROR;
   }
   const uint32_t freeHeap = ESP.getFreeHeap();
   const uint32_t maxAllocHeap = ESP.getMaxAllocHeap();
-  if (freeHeap < MIN_HEAP_FOR_TLS || maxAllocHeap < MIN_MAX_ALLOC_FOR_TLS) {
+  // An established session already owns its handshake allocations. Applying
+  // the cold-handshake threshold again would reject its second request.
+  if (!sessionHttp && (freeHeap < MIN_HEAP_FOR_TLS || maxAllocHeap < MIN_MAX_ALLOC_FOR_TLS)) {
     LOG_ERR("HDC", "Insufficient heap for TLS: free=%u maxAlloc=%u needFree=%u needMaxAlloc=%u",
             static_cast<unsigned>(freeHeap), static_cast<unsigned>(maxAllocHeap),
             static_cast<unsigned>(MIN_HEAP_FOR_TLS), static_cast<unsigned>(MIN_MAX_ALLOC_FOR_TLS));
@@ -643,9 +563,19 @@ HardcoverClient::Error postGraphql(const char* query, String& responseBody) {
     return HardcoverClient::LOW_MEMORY;
   }
   String body = makeBody(query);
-  freeink::SecureHttpClient http;
+  if (body.isEmpty()) return HardcoverClient::LOW_MEMORY;
+  if (!sessionHttp) {
+    // Allocate the client once per foreground session; it owns the socket and
+    // is freed by shutdownNetwork(), including when Wi-Fi is already off.
+    sessionHttp = makeUniqueNoThrow<freeink::SecureHttpClient>();
+    if (!sessionHttp) {
+      LOG_ERR("HDC", "Could not allocate HTTPS session");
+      return HardcoverClient::LOW_MEMORY;
+    }
+  }
+  auto& http = *sessionHttp;
   http.setTimeout(15000);
-  http.setInsecure();
+  http.setCACert(HardcoverTls::ROOT_CA);
   if (!http.begin(API_URL)) {
     LOG_ERR("HDC", "Invalid Hardcover API URL");
     setLastErrorDetail("HTTP init failed");
@@ -658,11 +588,35 @@ HardcoverClient::Error postGraphql(const char* query, String& responseBody) {
 
   LOG_INF("HDC", "POST Hardcover GraphQL bytes=%u heap=%u maxAlloc=%u", static_cast<unsigned>(body.length()),
           static_cast<unsigned>(freeHeap), static_cast<unsigned>(maxAllocHeap));
-  const int httpCode = http.POST(std::string(body.c_str()));
+  const size_t maximum = std::strncmp(query, "mutation", 8) == 0 ? 2048 : std::strstr(query, "GetMe") ? 1024 : 16384;
+  responseBody = String();
+  bool tooLarge = false;
+  bool allocationFailed = false;
+  const int httpCode = http.sendRequest("POST", reinterpret_cast<const uint8_t*>(body.c_str()), body.length(),
+                                        [&](const uint8_t* bytes, size_t count) {
+                                          if (count > maximum - responseBody.length()) {
+                                            tooLarge = true;
+                                            return false;
+                                          }
+                                          if (!responseBody.concat(reinterpret_cast<const char*>(bytes), count)) {
+                                            allocationFailed = true;
+                                            return false;
+                                          }
+                                          return true;
+                                        });
   HardcoverClient::lastHttpCode = httpCode;
   HardcoverClient::lastTransportError = httpCode < 0 ? httpCode : 0;
-  responseBody = http.getString().c_str();
-  http.end();
+  const bool complete = http.responseComplete();
+  if (tooLarge || allocationFailed || !complete) {
+    http.end();
+    sessionHttp.reset();
+    responseBody = String();
+    setLastErrorDetail(tooLarge ? "Response exceeds device limit" : "Incomplete API response");
+    return tooLarge           ? HardcoverClient::RESPONSE_TOO_LARGE
+           : allocationFailed ? HardcoverClient::LOW_MEMORY
+           : httpCode < 0     ? HardcoverClient::TLS_ERROR
+                              : HardcoverClient::NETWORK_ERROR;
+  }
 
   LOG_INF("HDC", "Hardcover response http=%d bytes=%u", httpCode, static_cast<unsigned>(responseBody.length()));
   if (httpCode == 200 && responseBody.isEmpty()) {
@@ -681,7 +635,7 @@ HardcoverClient::Error postGraphql(const char* query, String& responseBody) {
   if (httpCode < 0) {
     LOG_ERR("HDC", "SecureHttpClient TLS/transport connection failed");
     setLastErrorDetail("TLS connection failed");
-    return HardcoverClient::NETWORK_ERROR;
+    return HardcoverClient::TLS_ERROR;
   }
   setLastErrorDetail("HTTP server error", httpCode, 0);
   return HardcoverClient::SERVER_ERROR;
@@ -704,11 +658,15 @@ HardcoverClient::Error HardcoverClient::authenticate() {
   return result;
 }
 
-HardcoverClient::Error findUserBookRecord(const int bookId, UserBookRecord& outRecord) {
+HardcoverClient::Error findUserBookRecord(const int bookId, UserBookRecord& outRecord, const bool force = false) {
   const int userId = HARDCOVER_STORE.getUserId();
   if (userId <= 0) {
     setLastErrorDetail("Authenticate Hardcover first");
     return HardcoverClient::AUTH_FAILED;
+  }
+  if (!force && sessionBookId == bookId && sessionUserId == userId) {
+    outRecord = sessionRecord;
+    return HardcoverClient::OK;
   }
 
   char query[320];
@@ -719,7 +677,14 @@ HardcoverClient::Error findUserBookRecord(const int bookId, UserBookRecord& outR
       userId, bookId);
   String body;
   const HardcoverClient::Error err = postGraphql(query, body);
-  return err == HardcoverClient::OK ? parseUserBookRecord(body.c_str(), outRecord) : err;
+  const auto result = err == HardcoverClient::OK ? parseUserBookRecord(body.c_str(), outRecord) : err;
+  if (result == HardcoverClient::OK) {
+    sessionRecord = outRecord;
+    sessionBookId = bookId;
+    sessionUserId = userId;
+  } else
+    sessionBookId = 0;
+  return result;
 }
 
 HardcoverClient::Error HardcoverClient::upsertBookStatus(int bookId, int statusId) {
@@ -741,7 +706,12 @@ HardcoverClient::Error HardcoverClient::upsertBookStatus(int bookId, int statusI
   }
   String body;
   err = postGraphql(query, body);
-  return err == OK ? parseOk(body.c_str()) : err;
+  err = err == OK ? parseOk(body.c_str()) : err;
+  if (err == OK && userBook.id > 0)
+    sessionRecord.statusId = statusId;
+  else
+    sessionBookId = 0;
+  return err;
 }
 
 HardcoverClient::Error HardcoverClient::updateProgress(int bookId, int progressPercent, int editionId,
@@ -774,7 +744,7 @@ HardcoverClient::Error HardcoverClient::updateProgress(int bookId, int progressP
     setLastErrorDetail("Hardcover edition has no page count; progress was not changed");
     return API_ERROR;
   }
-  const int progressPages = (pages * progressPercent + 50) / 100;
+  const int progressPages = static_cast<int>((int64_t(pages) * progressPercent + 50) / 100);
 
   char query[320];
   if (userBook.readId > 0) {
@@ -803,7 +773,14 @@ HardcoverClient::Error HardcoverClient::updateProgress(int bookId, int progressP
   }
   String body;
   err = postGraphql(query, body);
-  return err == OK ? parseOk(body.c_str()) : err;
+  err = err == OK ? parseOk(body.c_str()) : err;
+  if (err != OK || userBook.readId <= 0)
+    sessionBookId = 0;
+  else if (editionId > 0) {
+    sessionRecord.editionId = editionId;
+    sessionRecord.pages = pages;
+  }
+  return err;
 }
 
 HardcoverClient::Error HardcoverClient::rateBook(int bookId, float rating, int statusId) {
@@ -835,7 +812,7 @@ HardcoverClient::Error HardcoverClient::rateBook(int bookId, float rating, int s
   // Verify server-side rating rules did not also change the reading status.
   body = String();
   UserBookRecord updated;
-  err = findUserBookRecord(bookId, updated);
+  err = findUserBookRecord(bookId, updated, true);
   if (err != OK) return err;
   if (updated.id <= 0) {
     setLastErrorDetail("Rated book could not be verified");
@@ -857,16 +834,33 @@ HardcoverClient::Error HardcoverClient::fetchLibrary(std::vector<HardcoverLibrar
   if (bookId > 0) snprintf(bookFilter, sizeof(bookFilter), ", book_id: {_eq: %d}", bookId);
   // Bounded query buffer replaces the previous 768-byte frame.
   char query[384];
-  snprintf(query, sizeof(query),
-           "query { user_books(where: {user_id: {_eq: %d}%s}, limit: %d, offset: %d, order_by: [{date_added: desc}, "
-           "{id: desc}]) { status_id "
-           "rating user_book_reads(order_by: {started_at: desc}, limit: 1) { progress_pages edition_id edition { pages "
-           "} } book { id title pages } "
-           "} }",
-           userId, bookFilter, std::clamp(limit, 1, 20), std::max(0, offset));
+  const int queryBytes = snprintf(
+      query, sizeof(query),
+      "query { user_books(where: {user_id: {_eq: %d}%s}, limit: %d, offset: %d, order_by: [{date_added: desc}, "
+      "{id: desc}]) { id status_id "
+      "rating user_book_reads(order_by: {started_at: desc}, limit: 1) { id progress_pages edition_id edition { pages "
+      "} } book { id title pages } "
+      "} }",
+      userId, bookFilter, std::clamp(limit, 1, 20), std::max(0, offset));
+  if (queryBytes < 0 || static_cast<size_t>(queryBytes) >= sizeof(query)) {
+    LOG_ERR("HDC", "Library query exceeds bounded buffer");
+    return API_ERROR;
+  }
   String body;
   Error err = postGraphql(query, body);
-  return err == OK ? parseLibrary(body.c_str(), outBooks) : err;
+  err = err == OK ? parseLibrary(body.c_str(), outBooks) : err;
+  if (err == OK && bookId > 0) {
+    sessionRecord = {};
+    if (!outBooks.empty()) {
+      const auto& book = outBooks.front();
+      sessionRecord = {book.userBookId, book.editionId, book.pages, book.readId, book.statusId};
+    }
+    // Old fixtures/custom servers without the requested ID must be resolved
+    // with a normal lookup rather than treated as a missing library entry.
+    sessionBookId = outBooks.empty() || sessionRecord.id > 0 ? bookId : 0;
+    sessionUserId = userId;
+  }
+  return err;
 }
 
 HardcoverClient::Error HardcoverClient::getBookDetails(int bookId, HardcoverBookSearchResult& outBook) {
@@ -918,26 +912,14 @@ HardcoverClient::Error HardcoverClient::searchBook(const std::string& searchQuer
 
   // ISBN identifies an edition, so resolve it directly instead of attaching
   // progress to Hardcover's unrelated default book edition.
-  int isbnDigits = 0;
-  bool isbnText = true;
-  for (const char c : searchQuery) {
-    if (c >= '0' && c <= '9')
-      ++isbnDigits;
-    else if (c != '-' && c != ' ')
-      isbnText = false;
-  }
-  if (isbnText && (isbnDigits == 10 || isbnDigits == 13)) {
+  char normalizedIsbn[14];
+  if (HardcoverIsbn::normalize(searchQuery, normalizedIsbn)) {
     char editionQuery[320];
-    const char* field = isbnDigits == 10 ? "isbn_10" : "isbn_13";
+    const char* field = strlen(normalizedIsbn) == 10 ? "isbn_10" : "isbn_13";
     int pos = snprintf(editionQuery, sizeof(editionQuery), "query { editions(where: {%s: {_eq: ", field);
     if (pos <= 0 || static_cast<size_t>(pos) >= sizeof(editionQuery)) return LOW_MEMORY;
     size_t queryPos = static_cast<size_t>(pos);
-    std::string normalizedIsbn;
-    normalizedIsbn.reserve(searchQuery.size());
-    for (const char c : searchQuery)
-      if (c >= '0' && c <= '9') normalizedIsbn.push_back(c);
-    if (!appendGraphqlStringLiteral(editionQuery, sizeof(editionQuery), queryPos, normalizedIsbn.c_str()))
-      return LOW_MEMORY;
+    if (!appendGraphqlStringLiteral(editionQuery, sizeof(editionQuery), queryPos, normalizedIsbn)) return LOW_MEMORY;
     const int suffix = snprintf(editionQuery + queryPos, sizeof(editionQuery) - queryPos,
                                 "}}, limit: 1) { id pages title book { id title } } }");
     if (suffix <= 0 || static_cast<size_t>(suffix) >= sizeof(editionQuery) - queryPos) return LOW_MEMORY;
@@ -1023,6 +1005,11 @@ HardcoverClient::Error HardcoverClient::searchBooks(const std::string& title, co
 }
 
 void HardcoverClient::shutdownNetwork() {
+  sessionBookId = 0;
+  sessionUserId = 0;
+#ifndef SIMULATOR
+  sessionHttp.reset();
+#endif
   const uint32_t freeBefore = ESP.getFreeHeap();
   const uint32_t maxBefore = ESP.getMaxAllocHeap();
   if (WiFi.getMode() == WIFI_OFF) return;
@@ -1056,6 +1043,14 @@ const char* HardcoverClient::errorString(Error error) {
       return "JSON error";
     case API_ERROR:
       return "API error";
+    case TIME_ERROR:
+      return "System clock unavailable";
+    case TLS_ERROR:
+      return "Secure connection failed";
+    case RESPONSE_TOO_LARGE:
+      return "Response exceeds device limit";
+    case STORAGE_ERROR:
+      return "SD storage error";
   }
   return "Unknown error";
 }

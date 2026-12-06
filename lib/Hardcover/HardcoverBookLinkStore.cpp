@@ -6,29 +6,18 @@
 #include <PersistableStore.h>
 
 #include <algorithm>
+#include <ctime>
 #include <utility>
 
 #include "HardcoverClient.h"
+#include "HardcoverLinkStorage.h"
 
 HardcoverBookLinkStore HardcoverBookLinkStore::instance;
 
 namespace {
-constexpr char HARDCOVER_LINKS_JSON[] = "/.crosspoint/hardcover_links.json";
+bool loadLinksDocument(JsonDocument& doc, const std::string& path) { return HardcoverLinkStorage::load(path, doc); }
 
-bool loadLinksDocument(JsonDocument& doc) {
-  const std::string backupPath = std::string(HARDCOVER_LINKS_JSON) + ".bak";
-  if (!Storage.exists(HARDCOVER_LINKS_JSON) && !Storage.exists(backupPath.c_str())) return true;
-  if (!PersistableStoreBase::readDocFromFile(HARDCOVER_LINKS_JSON, doc)) return false;
-  if (!doc["links"].is<JsonArrayConst>()) {
-    LOG_ERR("HDL", "Link JSON is missing its links array");
-    return false;
-  }
-  return true;
-}
-
-bool saveLinksDocument(JsonDocument& doc) {
-  return PersistableStoreBase::writeDocToFileAtomically(HARDCOVER_LINKS_JSON, doc);
-}
+bool saveLinksDocument(JsonDocument& doc) { return HardcoverLinkStorage::save(doc); }
 
 JsonArray ensureLinksArray(JsonDocument& doc) {
   JsonArray links = doc["links"].as<JsonArray>();
@@ -49,7 +38,7 @@ JsonObject findLink(JsonArray links, const std::string& path) {
 
 bool HardcoverBookLinkStore::getLink(const std::string& path, HardcoverBookLink& out) const {
   JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
+  if (!loadLinksDocument(doc, path)) return false;
 
   JsonArray links = doc["links"].as<JsonArray>();
   for (JsonObject link : links) {
@@ -62,6 +51,7 @@ bool HardcoverBookLinkStore::getLink(const std::string& path, HardcoverBookLink&
       out.lastSyncedProgress = link["lastSyncedProgress"] | -1;
       out.lastSyncedStatusId = link["lastSyncedStatusId"] | 0;
       out.lastSyncedRating = link["lastSyncedRating"] | -1.0f;
+      out.lastCheckedAt = link["lastCheckedAt"] | 0u;
       out.remoteTitle = link["remoteTitle"] | std::string{};
       out.title = link["title"] | std::string("");
       out.pendingStatusId = link["pendingStatusId"] | 0;
@@ -75,43 +65,73 @@ bool HardcoverBookLinkStore::getLink(const std::string& path, HardcoverBookLink&
   return false;
 }
 
-bool HardcoverBookLinkStore::getPending(std::vector<HardcoverBookLink>& out, std::string_view onlyPath) const {
+bool HardcoverBookLinkStore::getPending(std::vector<HardcoverBookLink>& out, std::string_view onlyPath,
+                                        size_t* totalChanges) const {
   out.clear();
-  JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
-
-  JsonArray links = doc["links"].as<JsonArray>();
-  out.reserve(onlyPath.empty() ? 8 : 1);
-  for (JsonObject link : links) {
-    const char* path = link["path"] | "";
-    if (!onlyPath.empty() && onlyPath != path) continue;
+  out.reserve(onlyPath.empty() ? PENDING_BATCH_SIZE : 1);
+  struct Scan {
+    std::vector<HardcoverBookLink>& out;
+    size_t changes = 0;
+    size_t bytes = 0;
+  } scan{out};
+  const auto collect = [](void* context, JsonDocument& doc) {
+    auto& scan = *static_cast<Scan*>(context);
+    JsonObjectConst link = doc["links"][0];
+    const int status = link["pendingStatusId"] | 0;
+    const int progress = link["pendingProgress"] | -1;
+    const float rating = link["pendingRating"] | 0.0f;
+    const char* lookup = link["pendingLookup"] | "";
+    const size_t changes = (status > 0) + (progress >= 0) + (rating > 0) + (lookup[0] != '\0');
+    scan.changes += changes;
+    if (!changes || scan.out.size() >= PENDING_BATCH_SIZE) return true;
+    // A count limit alone is insufficient for long EPUB titles/paths. Bound
+    // owned string payloads too, before copying anything into the queue.
+    size_t bytes = sizeof(HardcoverBookLink);
+    for (const char* key : {"path", "title", "pendingLookup", "pendingLookupAuthor"})
+      bytes += strlen(link[key] | "") + 1;
+    if (bytes > PENDING_BATCH_BYTES - scan.bytes) {
+      if (scan.out.empty()) {
+        LOG_ERR("HDL", "Pending book metadata exceeds the memory budget");
+        return false;
+      }
+      return true;
+    }
+    scan.bytes += bytes;
     HardcoverBookLink pending;
-    pending.path = link["path"] | std::string("");
+    pending.path = link["path"] | "";
     pending.bookId = link["bookId"] | 0;
     pending.editionId = link["editionId"] | 0;
     pending.editionPages = link["editionPages"] | 0;
     pending.lastSyncedProgress = link["lastSyncedProgress"] | -1;
     pending.lastSyncedStatusId = link["lastSyncedStatusId"] | 0;
     pending.lastSyncedRating = link["lastSyncedRating"] | -1.0f;
-    pending.title = link["title"] | std::string("");
-    pending.pendingStatusId = link["pendingStatusId"] | 0;
-    pending.pendingProgress = link["pendingProgress"] | -1;
-    pending.pendingRating = link["pendingRating"] | 0.0f;
-    pending.pendingLookup = link["pendingLookup"] | std::string("");
-    pending.pendingLookupAuthor = link["pendingLookupAuthor"] | std::string("");
-    if (pending.pendingStatusId > 0 || pending.pendingProgress >= 0 || pending.pendingRating > 0 ||
-        !pending.pendingLookup.empty()) {
-      out.push_back(std::move(pending));
-    }
-  }
-  return true;
+    pending.lastCheckedAt = link["lastCheckedAt"] | 0u;
+    pending.title = link["title"] | "";
+    pending.pendingStatusId = status;
+    pending.pendingProgress = progress;
+    pending.pendingRating = rating;
+    pending.pendingLookup = lookup;
+    pending.pendingLookupAuthor = link["pendingLookupAuthor"] | "";
+    scan.out.push_back(std::move(pending));
+    return true;
+  };
+  bool ok;
+  if (!onlyPath.empty()) {
+    JsonDocument doc;
+    ok = loadLinksDocument(doc, std::string(onlyPath));
+    if (ok && doc["links"].size()) ok = collect(&scan, doc);
+  } else
+    ok = HardcoverLinkStorage::visit(&scan, collect);
+  if (totalChanges) *totalChanges = scan.changes;
+  if (!ok) out.clear();
+  return ok;
 }
 
 bool HardcoverBookLinkStore::setLink(const std::string& path, int bookId, const std::string& title, const int editionId,
                                      const int editionPages) const {
   if (path.empty() || bookId <= 0 || editionId < 0 || editionPages < 0) return false;
   JsonDocument doc;
-  if (!loadLinksDocument(doc)) {
+  if (!loadLinksDocument(doc, path)) {
     LOG_ERR("HDL", "Refusing to replace unreadable link JSON");
     return false;
   }
@@ -158,7 +178,7 @@ bool HardcoverBookLinkStore::setLink(const std::string& path, int bookId, const 
 namespace {
 bool updatePendingInt(const std::string& path, const char* key, const int value) {
   JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
+  if (!loadLinksDocument(doc, path)) return false;
   JsonObject link = findLink(ensureLinksArray(doc), path);
   if (link.isNull()) return false;
   link[key] = value;
@@ -168,7 +188,7 @@ bool updatePendingInt(const std::string& path, const char* key, const int value)
 bool queueDesiredInt(const std::string& path, const char* confirmedKey, const char* pendingKey, int value,
                      int clearedValue) {
   JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
+  if (!loadLinksDocument(doc, path)) return false;
   JsonObject link = findLink(ensureLinksArray(doc), path);
   if (link.isNull()) return false;
   const int desired = (link[confirmedKey] | (clearedValue - 1)) == value ? clearedValue : value;
@@ -180,7 +200,7 @@ bool queueDesiredInt(const std::string& path, const char* confirmedKey, const ch
 bool confirmPendingInt(const std::string& path, const char* confirmedKey, const char* pendingKey, int value,
                        int clearedValue) {
   JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
+  if (!loadLinksDocument(doc, path)) return false;
   JsonObject link = findLink(ensureLinksArray(doc), path);
   if (link.isNull()) return false;
   link[confirmedKey] = value;
@@ -200,7 +220,7 @@ bool HardcoverBookLinkStore::confirmProgress(const std::string& path, int progre
 
 bool HardcoverBookLinkStore::confirmRating(const std::string& path, float rating) const {
   JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
+  if (!loadLinksDocument(doc, path)) return false;
   JsonObject link = findLink(ensureLinksArray(doc), path);
   if (link.isNull()) return false;
   link["lastSyncedRating"] = rating;
@@ -211,7 +231,7 @@ bool HardcoverBookLinkStore::confirmRating(const std::string& path, float rating
 bool HardcoverBookLinkStore::prepareBook(const std::string& path, const std::string& title) const {
   if (path.empty()) return false;
   JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
+  if (!loadLinksDocument(doc, path)) return false;
   JsonArray links = ensureLinksArray(doc);
   JsonObject link = findLink(links, path);
   if (!link.isNull()) return true;
@@ -226,7 +246,7 @@ bool HardcoverBookLinkStore::prepareBook(const std::string& path, const std::str
 
 bool HardcoverBookLinkStore::clearPending(const std::string& path) const {
   JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
+  if (!loadLinksDocument(doc, path)) return false;
   JsonObject link = findLink(ensureLinksArray(doc), path);
   if (link.isNull()) return false;
   link["pendingStatusId"] = 0;
@@ -238,44 +258,61 @@ bool HardcoverBookLinkStore::clearPending(const std::string& path) const {
 }
 
 bool HardcoverBookLinkStore::cacheLibrary(const std::vector<HardcoverLibraryBook>& books) const {
-  JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
-  bool changed = false;
-  for (JsonObject link : doc["links"].as<JsonArray>()) {
+  struct Scan {
+    const std::vector<HardcoverLibraryBook>& books;
+  } scan{books};
+  return HardcoverLinkStorage::visit(&scan, [](void* context, JsonDocument& doc) {
+    const auto& books = static_cast<Scan*>(context)->books;
+    JsonObject link = doc["links"][0];
     const int bookId = link["bookId"] | 0;
-    if (bookId <= 0) continue;
+    if (bookId <= 0) return true;
     for (const auto& book : books) {
       if (book.bookId != bookId) continue;
       const int expectedEdition = link["editionId"] | 0;
       const bool sameEdition = expectedEdition == 0 || expectedEdition == book.editionId;
       int percent = book.pages > 0 && sameEdition
-                        ? std::clamp((book.progressPages * 100 + book.pages / 2) / book.pages, 0, 100)
+                        ? static_cast<int>(std::clamp((int64_t(book.progressPages) * 100 + book.pages / 2) / book.pages,
+                                                      int64_t(0), int64_t(100)))
                         : -1;
       const int savedPercent = link["lastSyncedProgress"] | -1;
-      // Preserve the exact local percentage when it maps to the same remote
-      // page. Otherwise short editions would repeatedly queue rounding noise.
       if (book.pages > 0 && sameEdition && savedPercent >= 0 &&
-          (book.pages * savedPercent + 50) / 100 == book.progressPages) {
+          (int64_t(book.pages) * savedPercent + 50) / 100 == book.progressPages)
         percent = savedPercent;
-      }
-      const char* cachedTitle = link["remoteTitle"] | "";
-      if ((link["lastSyncedStatusId"] | 0) != book.statusId || (link["lastSyncedRating"] | -1.0f) != book.rating ||
-          book.title != cachedTitle || (percent >= 0 && (link["lastSyncedProgress"] | -1) != percent)) {
-        link["lastSyncedStatusId"] = book.statusId;
-        link["lastSyncedRating"] = book.rating;
-        link["remoteTitle"] = book.title;
-        if (percent >= 0) link["lastSyncedProgress"] = percent;
-        changed = true;
-      }
-      break;
+      const time_t now = time(nullptr);
+      const uint32_t checked = link["lastCheckedAt"] | 0u;
+      const bool updateTime = now >= 1735689600 && (checked == 0 || now - checked >= 300);
+      if ((link["lastSyncedStatusId"] | 0) == book.statusId && (link["lastSyncedRating"] | -1.0f) == book.rating &&
+          book.title == (link["remoteTitle"] | "") && (link["lastSyncedProgress"] | -1) == percent && !updateTime)
+        return true;
+      link["lastSyncedStatusId"] = book.statusId;
+      link["lastSyncedRating"] = book.rating;
+      link["remoteTitle"] = book.title;
+      link["lastSyncedProgress"] = percent;
+      if (updateTime) link["lastCheckedAt"] = static_cast<uint32_t>(now);
+      return saveLinksDocument(doc);
     }
-  }
-  return !changed || saveLinksDocument(doc);
+    return true;
+  });
 }
 
 bool HardcoverBookLinkStore::queueStatus(const std::string& path, const int statusId) const {
   if (statusId < 1 || statusId > 5) return false;
   return queueDesiredInt(path, "lastSyncedStatusId", "pendingStatusId", statusId, 0);
+}
+
+bool HardcoverBookLinkStore::cacheMissingBook(const std::string& path) const {
+  JsonDocument doc;
+  if (!loadLinksDocument(doc, path)) return false;
+  JsonObject link = findLink(ensureLinksArray(doc), path);
+  if (link.isNull()) return false;
+  // A scoped, successful empty user_books response is a known removal from
+  // the account, not permission to retain the old remote state or local edits.
+  link["lastSyncedStatusId"] = 0;
+  link["lastSyncedProgress"] = -1;
+  link["lastSyncedRating"] = 0;
+  const time_t now = time(nullptr);
+  link["lastCheckedAt"] = now >= 1735689600 ? static_cast<uint32_t>(now) : 0u;
+  return saveLinksDocument(doc);
 }
 
 bool HardcoverBookLinkStore::queueFinish(const std::string& path) const {
@@ -290,7 +327,7 @@ bool HardcoverBookLinkStore::queueProgress(const std::string& path, int progress
 bool HardcoverBookLinkStore::queueRating(const std::string& path, float rating) const {
   if (!(rating >= 0.5f && rating <= 5.0f) || static_cast<int>(rating * 2) != rating * 2) return false;
   JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
+  if (!loadLinksDocument(doc, path)) return false;
   JsonObject link = findLink(ensureLinksArray(doc), path);
   if (link.isNull()) return false;
   const float desired = (link["lastSyncedRating"] | -1.0f) == rating ? 0.0f : rating;
@@ -302,7 +339,7 @@ bool HardcoverBookLinkStore::queueRating(const std::string& path, float rating) 
 bool HardcoverBookLinkStore::queueLookup(const std::string& path, const std::string& title, const std::string& author,
                                          const std::string& query) const {
   JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
+  if (!loadLinksDocument(doc, path)) return false;
   JsonObject link = findLink(ensureLinksArray(doc), path);
   if (link.isNull()) {
     JsonArray links = ensureLinksArray(doc);
@@ -336,7 +373,7 @@ bool HardcoverBookLinkStore::clearPendingRating(const std::string& path) const {
 
 bool HardcoverBookLinkStore::clearPendingLookup(const std::string& path) const {
   JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
+  if (!loadLinksDocument(doc, path)) return false;
   JsonObject link = findLink(ensureLinksArray(doc), path);
   if (link.isNull()) return false;
   link["pendingLookup"] = "";
@@ -349,7 +386,7 @@ bool HardcoverBookLinkStore::updateLastSyncedProgress(const std::string& path, i
   if (progressPercent > 100) progressPercent = 100;
 
   JsonDocument doc;
-  if (!loadLinksDocument(doc)) return false;
+  if (!loadLinksDocument(doc, path)) return false;
 
   JsonArray links = ensureLinksArray(doc);
   JsonObject link = findLink(links, path);

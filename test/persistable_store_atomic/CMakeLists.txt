@@ -1,6 +1,7 @@
 add_executable(PersistableStoreAtomicTest
   PersistableStoreAtomicTest.cpp
   ${REPO_ROOT}/lib/Serialization/PersistableStore.cpp
+  ${REPO_ROOT}/lib/Serialization/AtomicFile.cpp
 )
 
 target_include_directories(PersistableStoreAtomicTest PRIVATE
@@ -20,6 +21,7 @@ add_executable(CrossPointStateTest
   CrossPointStateTest.cpp
   ${REPO_ROOT}/src/CrossPointState.cpp
   ${REPO_ROOT}/lib/Serialization/PersistableStore.cpp
+  ${REPO_ROOT}/lib/Serialization/AtomicFile.cpp
   ${REPO_ROOT}/lib/uzlib/src/uzlib_checksums.c
 )
 target_include_directories(CrossPointStateTest PRIVATE
@@ -30,3 +32,8 @@ target_include_directories(CrossPointStateTest PRIVATE
 )
 target_link_libraries(CrossPointStateTest PRIVATE crosspoint_test_common GTest::gtest_main ArduinoJson)
 gtest_discover_tests(CrossPointStateTest)
+
+add_executable(PersistableStoreOverflowTest PersistableStoreOverflowTest.cpp ${REPO_ROOT}/lib/Serialization/PersistableStore.cpp ${REPO_ROOT}/lib/Serialization/AtomicFile.cpp)
+target_include_directories(PersistableStoreOverflowTest PRIVATE stubs ${REPO_ROOT}/lib/Serialization)
+target_link_libraries(PersistableStoreOverflowTest PRIVATE crosspoint_test_common ArduinoJson)
+add_test(NAME PersistableStoreOverflowTest COMMAND PersistableStoreOverflowTest)

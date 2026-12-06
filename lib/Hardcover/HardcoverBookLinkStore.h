@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -14,6 +15,7 @@ struct HardcoverBookLink {
   int lastSyncedProgress = -1;
   int lastSyncedStatusId = 0;
   float lastSyncedRating = -1;
+  uint32_t lastCheckedAt = 0;
   std::string remoteTitle;
   std::string title;
   int pendingStatusId = 0;
@@ -36,7 +38,10 @@ class HardcoverBookLinkStore {
   static HardcoverBookLinkStore& getInstance() { return instance; }
 
   bool getLink(const std::string& path, HardcoverBookLink& out) const;
-  bool getPending(std::vector<HardcoverBookLink>& out, std::string_view onlyPath = {}) const;
+  static constexpr size_t PENDING_BATCH_SIZE = 16;
+  static constexpr size_t PENDING_BATCH_BYTES = 8192;
+  bool getPending(std::vector<HardcoverBookLink>& out, std::string_view onlyPath = {},
+                  size_t* totalChanges = nullptr) const;
   bool setLink(const std::string& path, int bookId, const std::string& title, int editionId = 0,
                int editionPages = 0) const;
   bool queueStatus(const std::string& path, int statusId) const;
@@ -56,6 +61,7 @@ class HardcoverBookLinkStore {
   bool prepareBook(const std::string& path, const std::string& title) const;
   bool clearPending(const std::string& path) const;
   bool cacheLibrary(const std::vector<HardcoverLibraryBook>& books) const;
+  bool cacheMissingBook(const std::string& path) const;
 };
 
 #define HARDCOVER_LINKS HardcoverBookLinkStore::getInstance()

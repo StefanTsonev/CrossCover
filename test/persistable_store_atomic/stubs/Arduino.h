@@ -6,12 +6,18 @@
 
 class String : public std::string {
  public:
+  inline static bool rejectReserve = false;
   using std::string::string;
 
   String() = default;
   String(const std::string& value) : std::string(value) {}
 
   bool isEmpty() const { return empty(); }
+  bool reserve(size_t length) {
+    if (rejectReserve) return false;
+    std::string::reserve(length);
+    return true;
+  }
   bool concat(const char* value, const size_t length) {
     append(value, length);
     return true;

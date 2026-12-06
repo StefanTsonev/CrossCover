@@ -33,10 +33,7 @@ class ShadowLibraryClient final {
 #endif
   static constexpr const char* BASE_URL = SHADOW_LIBRARY_BASE_URL;
 
-  static bool search(const std::string& query, ShadowLibraryBook* results, size_t capacity, size_t& resultCount);
+  static bool search(const std::string& query, ShadowLibraryBook* results, size_t capacity, size_t& resultCount,
+                     bool (*cancel)(void*) = nullptr, void* context = nullptr);
   static bool resolveDownloadUrl(const ShadowLibraryBook& book, std::string& downloadUrl);
-
- private:
-  static bool fetchSearchPage(const std::string& url, ShadowLibraryBook* results, size_t capacity, size_t& resultCount);
-  static bool fetchMirrorPage(const std::string& url, std::string& directUrl);
 };

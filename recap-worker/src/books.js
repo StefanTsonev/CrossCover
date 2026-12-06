@@ -1,5 +1,6 @@
 import {MAX_EPUB} from './epub.js';
-import {readBounded, reply} from './core.js';
+import {readBounded, reply, scheduleCleanup} from './core.js';
+import {canReserveLegacy} from './members.js';
 export const CHUNK = 16384;
 const DAY = 86400000;
 const CHECKPOINT = 128 * 1024;
@@ -90,11 +91,13 @@ export async function upload(request, storage, device) {
     if (!/^[a-f0-9]{16}$/.test(value.key || '') || !Number.isInteger(value.size) || value.size < 22 || value.size > MAX_EPUB)
       return reply({status: 'book_too_large'}, 413);
     if (book?.key !== value.key || book.size !== value.size || book.expires <= Date.now()) {
+      if (!await canReserveLegacy(storage, device, value.size))
+        return reply({status: 'busy'}, 429, {'retry-after': '5'});
       await clearBook(storage, device);
       book = {key: value.key, size: value.size, offset: 0, expires: Date.now() + 7 * DAY};
       await storage.put(`book:${device}`, book);
     }
-    await storage.setAlarm(Date.now() + DAY);
+    await scheduleCleanup(storage, Date.now() + DAY);
     return reply({status: book.sha ? 'ready' : 'uploading', offset: book.offset});
   }
   if (!book || book.key !== parts[3] || book.expires <= Date.now()) return reply({status: 'upload_required'}, 409);

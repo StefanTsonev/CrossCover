@@ -90,7 +90,7 @@ function scrapeLibGenResults(html, origin) {
         const coverUrl = new URL(coverMatch[1].replace(/&amp;/g, "&"), "https://libgen.li");
         if (coverUrl.protocol === "https:" && coverUrl.hostname === "libgen.li" &&
             (coverUrl.pathname.startsWith("/covers/") || coverUrl.pathname.startsWith("/fictioncovers/"))) {
-          cover = limitUtf8(coverUrl.toString(), 200);
+          if (utf8Encoder.encode(coverUrl.href).byteLength <= 200) cover = coverUrl.href;
         }
       } catch (_) {
         // A malformed cover should not discard an otherwise valid book result.

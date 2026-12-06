@@ -18,6 +18,12 @@ class RecapActivity final : public Activity {
   bool network;
   bool busy = false;
   bool retryable = false;
+  bool retryAfterWait = false;
+  uint32_t retryAt = 0;
+  uint32_t lastInputPoll = 0;
+  uint32_t generatedAt = 0;
+  bool cancelRequested = false;
+  bool pendingRefresh = false;
   uint32_t quotaWaitSeconds = 0;
   std::atomic<bool> uploadStarted{false};
   bool preventAutoSleep() override { return busy; }
@@ -29,7 +35,12 @@ class RecapActivity final : public Activity {
   unsigned lastUploadPercent = 101;
   std::string summary;
   std::string scope;
+  std::string title;
   std::vector<std::string> lines;
   int lineWidth = 0;
-  StrId message = StrId::STR_RECAP_CONFIRM;
+  int lineFont = 0;
+  StrId message = StrId::STR_NONE_OPT;
+  bool pollCancel();
+  void recreate();
+  void restartForRecap();
 };

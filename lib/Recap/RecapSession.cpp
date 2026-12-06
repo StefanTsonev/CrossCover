@@ -22,9 +22,21 @@ bool Recap::Session::init() {
   return true;
 }
 
+bool Recap::Session::cancelled() {
+  if (shouldAbort && shouldAbort(abortContext)) aborted = true;
+  return aborted;
+}
+
+void Recap::Session::close() {
+#ifndef SIMULATOR
+  client.stop();
+#endif
+  buffer.reset();
+}
+
 int Recap::Session::request(const char* method, const std::string& path, RequestSource source, size_t length,
                             std::string& response, bool binary, size_t maximumResponse) {
-  if (!buffer || !source.read) return -1;
+  if (!buffer || !source.read || cancelled()) return -1;
   const uint32_t started = millis();
   response.clear();
   int status = -1;
@@ -37,6 +49,7 @@ int Recap::Session::request(const char* method, const std::string& path, Request
   size_t done = 0, carried = 0;
   uint8_t carry[3];
   while (done < length) {
+    if (cancelled()) return -1;
     const int n = source.read(source.context, buffer.get(), std::min(BUFFER_SIZE, length - done));
     if (n <= 0 || size_t(n) > length - done) return -1;
     if (!binary)
@@ -97,6 +110,7 @@ int Recap::Session::request(const char* method, const std::string& path, Request
       return -1;
     }
     client.setCACert(ca.c_str());
+    client.setAbortCallback([this] { return cancelled(); });
     client.setTimeout(60000);
     if (!client.connect(host.c_str(), port)) {
       LOG_ERR("RECAP", "TLS connection failed");
@@ -112,12 +126,11 @@ int Recap::Session::request(const char* method, const std::string& path, Request
             "\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\nContent-Length: " + std::to_string(length) +
             "\r\n\r\n";
   const HalHttpUpload::Transport socket{
-      &client,
-      [](void* p, const uint8_t* data, size_t size) {
-        return static_cast<freeink::SecureClient*>(p)->write(data, size);
-      },
-      [](void* p, uint8_t* data, size_t size) { return static_cast<freeink::SecureClient*>(p)->read(data, size); },
-      [](void* p) { return bool(static_cast<freeink::SecureClient*>(p)->connected()); }};
+      this,
+      [](void* p, const uint8_t* data, size_t size) { return static_cast<Session*>(p)->client.write(data, size); },
+      [](void* p, uint8_t* data, size_t size) { return static_cast<Session*>(p)->client.read(data, size); },
+      [](void* p) { return bool(static_cast<Session*>(p)->client.connected()); },
+      [](void* p) { return static_cast<Session*>(p)->cancelled(); }};
   const HalHttpUpload::Source input{source.context, source.read, source.progress};
   const HalHttpUpload::Clock clock{[]() { return uint32_t(millis()); }, []() { delay(1); }};
   const auto result = HalHttpUpload::put(socket, input, clock, headers, length, buffer.get(), BUFFER_SIZE, response,

@@ -60,32 +60,23 @@ def capture(pattern: str, text: str, label: str, errors: list[str]) -> str:
 
 
 def check_release_metadata(errors: list[str]) -> None:
-    readme_version = capture(
-        r"^Current release: `([^`]+)`$", read(ROOT / "README.md"), "README release version", errors
-    )
-    changelog_version = capture(
-        r"^## \[v([^\]]+)\]", read(ROOT / "CHANGELOG.md"), "latest changelog version", errors
-    )
-    display_version = capture(
-        r'^#define CROSSINK_DISPLAY_VERSION "([^"]+)"$',
-        read(ROOT / "lib/AppVersion/AppVersion.h"),
-        "firmware display version",
-        errors,
-    )
-    base_version = capture(
-        r"^version = (\S+)$", read(ROOT / "platformio.ini"), "PlatformIO base version", errors
-    )
-
-    versions = {readme_version, changelog_version, display_version}
-    if "" not in versions and len(versions) != 1:
-        errors.append(
-            "Release version mismatch: "
-            f"README={readme_version}, CHANGELOG={changelog_version}, firmware={display_version}"
-        )
-    if readme_version and base_version and not readme_version.startswith(f"{base_version}-crosscover."):
-        errors.append(
-            f"CrossCover release {readme_version} is not based on PlatformIO version {base_version}"
-        )
+    readme = read(ROOT / "README.md")
+    changelog = read(ROOT / "CHANGELOG.md")
+    candidate = re.findall(r"^## \[v([^\]]+)\] - (.+)$", changelog, re.MULTILINE)
+    readme_version = capture(r"^-? *Current release: `([^`]+)`$", readme, "README release version", errors)
+    firmware = capture(r"^version = (\S+)$", read(ROOT / "platformio.ini"), "PlatformIO version", errors)
+    if not candidate:
+        errors.append("Missing changelog release")
+        return
+    version, date = candidate[0]
+    if version != firmware:
+        errors.append(f"Changelog {version} differs from firmware {firmware}")
+    published = next((v for v, d in candidate if "-crosscover." in v and d != "Unreleased"), "")
+    if readme_version != published:
+        errors.append(f"README {readme_version} differs from latest published changelog entry {published}")
+    notes = ROOT / ".github/release-notes" / f"v{version}.md"
+    if not notes.is_file() or f"firmware-x3-x4-v{version}.bin" not in read(notes):
+        errors.append(f"Release notes for {version} must name the firmware artifact")
 
 
 def check_release_targets(errors: list[str]) -> None:

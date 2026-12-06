@@ -70,7 +70,7 @@ Required behavior:
 
 Purpose: optional, user-triggered AI recaps of completed EPUB chapters.
 
-Review `lib/Recap/`, the raw-entry API in `lib/ZipFile/`, `lib/hal/HalHttpUpload.h`, `RecapActivity`, the reader Location action, minimal network boot target 11, and `recap-worker/` after upstream merges. Keep the complete current chapter outside model input, including split chapters. The Worker must independently validate the edition boundary before generation.
+Review `lib/Recap/`, the raw-entry API in `lib/ZipFile/`, `lib/hal/HalHttpUpload.h`, `RecapActivity`, the reader Location action, minimal network boot target 13, and `recap-worker/` after upstream merges. Keep the complete current chapter outside model input, including split chapters. The Worker must independently validate the edition boundary before generation.
 
 Transfers copy only selected original compressed ZIP members through a 4 KiB device buffer and reuse verified TLS. Preserve SHA-256/CRC checks, checkpoint recovery, shared multi-book caching, reservations across overlapping plans, and provider quota feedback. Public service access requires no personal tokens; the device ID separates upload sessions and the Gemini API key stays server-side. Preserve offline recap access and returning to the saved reader position.
 

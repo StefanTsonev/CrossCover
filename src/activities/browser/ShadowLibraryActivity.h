@@ -2,6 +2,7 @@
 
 #include <array>
 #include <memory>
+#include <vector>
 
 #include "activities/Activity.h"
 #include "network/ShadowLibraryClient.h"
@@ -10,7 +11,17 @@
 /** Search and download books from the LibGen HTML catalog through the relay. */
 class ShadowLibraryActivity final : public Activity {
  public:
-  enum class State { CHECK_WIFI, WIFI_SELECTION, SEARCH_INPUT, SEARCHING, BROWSING, DOWNLOADING, COMPLETED, ERROR };
+  enum class State {
+    CHECK_WIFI,
+    WIFI_SELECTION,
+    SEARCH_INPUT,
+    SEARCHING,
+    BROWSING,
+    DOWNLOADING,
+    COMPLETED,
+    ERROR,
+    DETAILS
+  };
 
   explicit ShadowLibraryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
       : Activity("ShadowLibrary", renderer, mappedInput) {}
@@ -45,6 +56,16 @@ class ShadowLibraryActivity final : public Activity {
   std::string downloadedPath;
   int completedIndex = -1;
   bool openAfterExit = false;
+  enum class CoverAction : uint8_t { None, Back, Confirm, Next, Previous, Home };
+  CoverAction deferredCoverAction = CoverAction::None;
+  size_t nextCover = 0;
+  size_t lastCover = 0;
+  uint32_t coverDue = 0;
+  void moveSelection(int direction, bool page = false);
+  void pruneCoverCache();
+  void showDetails();
+  std::vector<std::string> detailLines;
+  int detailPage = 0, detailPages = 1, detailWidth = 0, detailFont = 0;
   void continueRequest();
 
   void checkAndConnectWifi();

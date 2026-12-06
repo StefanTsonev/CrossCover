@@ -15,6 +15,11 @@ struct Fixture {
   size_t maxWrite = 7, failAt = SIZE_MAX;
   bool stall = false, readBeforeBody = false;
   size_t expectedWire = 0;
+  size_t cancelAtWire = SIZE_MAX, cancelAtReply = SIZE_MAX;
+  static bool shouldAbort(void* p) {
+    const auto& f = *static_cast<Fixture*>(p);
+    return f.wire.size() >= f.cancelAtWire || f.replyAt >= f.cancelAtReply;
+  }
   static size_t write(void* p, const uint8_t* data, size_t size) {
     auto& f = *static_cast<Fixture*>(p);
     if (f.stall) return 0;
@@ -48,8 +53,8 @@ struct Fixture {
     const std::string headers = "PUT /stream/0 HTTP/1.1\r\nContent-Length: " + std::to_string(file.size()) + "\r\n\r\n";
     expectedWire = wire.size() + headers.size() + file.size();
     uint8_t buffer[128];
-    return HalHttpUpload::put({this, write, read, connected}, {this, source, report}, {now, idle}, headers, file.size(),
-                              buffer, sizeof(buffer), body, 100);
+    return HalHttpUpload::put({this, write, read, connected, shouldAbort}, {this, source, report}, {now, idle}, headers,
+                              file.size(), buffer, sizeof(buffer), body, 100);
   }
 };
 bool check(bool value, const char* message) {
@@ -113,6 +118,18 @@ int main() {
   stalled.file = {1};
   const auto started = ticks;
   ok &= check(!stalled.run(body).complete && ticks - started <= 101, "stalled transport times out");
+  Fixture cancelled;
+  cancelled.file.resize(10000);
+  cancelled.cancelAtWire = 200;
+  result = cancelled.run(body);
+  ok &= check(!result.complete && result.sent < cancelled.file.size(), "cancel stops a partially sent body");
+  Fixture stoppedWaiting;
+  stoppedWaiting.file = {1};
+  stoppedWaiting.reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+  stoppedWaiting.cancelAtReply = 12;
+  result = stoppedWaiting.run(body);
+  ok &= check(!result.complete && result.sent == 1 && stoppedWaiting.replyAt == 12,
+              "back during generation stops waiting without pretending the submitted request was cancelled");
   if (ok) std::puts("PASS: streaming HTTP sender, partial I/O, framing, limits and timeouts");
   return ok ? 0 : 1;
 }

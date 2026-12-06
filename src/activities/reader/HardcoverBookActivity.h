@@ -11,7 +11,7 @@
 
 class HardcoverBookActivity final : public Activity {
  public:
-  enum Action : int { Status, UpdateProgress, Rate, LinkBook, Sync, Setup, Pending, Count };
+  enum Action : int { Status, UpdateProgress, Rate, LinkBook, Sync, Setup, Pending, Refresh, Count };
 
   explicit HardcoverBookActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string epubPath,
                                  std::string title, std::string author, int progressPercent)
@@ -39,6 +39,7 @@ class HardcoverBookActivity final : public Activity {
   bool hasPendingUpdate = false;
   StrId feedback = StrId::STR_NONE_OPT;
   int selectedIndex = 0;
+  int visibleRows = 1;
   ButtonNavigator buttonNavigator;
 
   void handleSelection();
@@ -51,6 +52,6 @@ class HardcoverBookActivity final : public Activity {
   void handleLinkInput(const std::string& input);
   void showQueueResult(bool queued);
   void showMemoryError();
-  void sendUpdates(bool authenticate = false);
+  void sendUpdates(bool authenticate = false, bool refreshOnly = false);
   void reviewPending();
 };

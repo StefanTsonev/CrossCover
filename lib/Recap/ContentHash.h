@@ -8,6 +8,7 @@
 namespace Recap {
 class ContentHash {
  public:
+  void add(const char* data, size_t length) { add(reinterpret_cast<const uint8_t*>(data), length); }
   void add(const uint8_t* data, size_t length) {
     bytes += length;
     while (length) {

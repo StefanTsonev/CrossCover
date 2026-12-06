@@ -1,3 +1,143 @@
+## [v2.0.0-crosscover.1] - Unreleased
+
+Integrated CrossInk 2.0.0 with CrossCover's Hardcover, Story So Far and LibGen features.
+
+### Added
+
+- Refresh from Hardcover reads the latest account state without sending queued changes, and the book menu shows when it was last checked.
+- Saved Story So Far recaps can be recreated explicitly and display their creation date.
+- LibGen edition details show full titles and authors before downloading.
+
+### Changed
+
+- Integration screens reuse the firmware's themed headers, touch controls and safe area; recap text follows the UI text size.
+- Hardcover stores each book separately and sends large queues in bounded batches, reusing its secure connection and current book lookup.
+- LibGen loads one cancellable cover at a time and bounds the disposable thumbnail cache.
+- Legacy and current Story So Far uploads share the server cache budget; cleanup retains the earliest scheduled alarm.
+
+### Fixed
+
+- Story So Far can retry immediately when Gemini explicitly rejects generation with a temporary error.
+
+- Story So Far accepts long chapter titles and reports failed restarts. Long reading sections require fuller recaps.
+- LibGen skips oversized cover links, and Hardcover key setup reports the device IP when required.
+
+- LibGen cover loading recognizes both front and side navigation buttons, defers thumbnails while browsing and retries interrupted covers after navigation settles.
+- Fixed a device-build linker error caused by an optional wolfSSL diagnostic API; TLS peer and hostname verification remain enabled.
+- OTA checks the CrossCover release channel, compares fork revision numbers and refuses foreign release assets.
+- Failed or incomplete JSON writes preserve queued reading updates and the previous saved recap.
+- Importing a replacement Hardcover key resets the checked account; account changes invalidate old remote snapshots while preserving queued intentions.
+- ISBN-10 searches accept a final X and both ISBN formats validate their checksums.
+- Story So Far handles quota waits, cancellation, repeated retries, XHTML entities and languages without spaces, and invalidates saved recaps after normal book replacements.
+- LibGen rejects invalid EPUB downloads and reports SD storage and free-space failures separately.
+- Time spent in Hardcover or Story So Far screens is excluded from reading time.
+
+### Security
+
+- Hardcover and public integration downloads verify TLS peers and hostnames against bounded public trust anchors. Secure requests synchronize the system clock only when needed and fail if verification cannot be completed.
+- Hardcover response bodies have operation-specific memory limits; replacing or disconnecting a key reports storage/cleanup failures instead of claiming success.
+
+## [v2.0.0] - 2026-11-24
+
+### Added
+
+- Support BOOX Picco and EEGO Reader A4 with touch, frontlight controls, and USB Drive support. Picco also supports its slide switch and tilt page turns.
+- Connect a reader to a computer running a compatible version of Inky to sync reading progress over USB. Reading stats and clippings can also sync using the computer’s internet connection.
+- Sync a selected EPUB’s progress or XTC’s reading stats from Library or File Browser. Sync Books under File Transfer covers the entire SD card. Both folder and whole-card sync include XTC stats, and compatible servers batch folder requests.
+- Use `Sync Reading Stats` or `Sync Clippings` to sync those independently of reading progress. After the initial catch-up, stats uploads send only changed books. Clippings sync both ways across local EPUBs.
+- Configure the sync server type and custom authentication headers. Compatible servers can receive ISBN, ASIN, and series metadata when sharing is enabled.
+- Track active reading time by local day and see today’s total and a 7-day average under This Device. CrossPoint Sync can combine daily reading and streaks from multiple devices while keeping local totals separate.
+- Browse OPDS 2 JSON catalogs, groups, facets, descriptions, and indirect EPUB links alongside Atom feeds. OAuth and LCP fulfillment are outside the supported subset (CrossPoint #3629).
+- Preview scrollable OPDS book descriptions before downloading and discover searches through linked OpenSearch descriptions. Search can use Basic authentication when requested, with credentials withheld from the initial request.
+- Set each OPDS server’s download folder and optionally use its filenames to match reading progress across devices. Downloads fall back to the chosen filename format when the option is off or the server supplies an unsafe or missing name.
+- Enable SD card plugins in `Settings > System` and open Plugins from Home. Plugins support browser interfaces, on-device catalogs, sign-in, and download folders. The optional Plugin Hub discovers, installs, and updates compatible plugins. Hold Confirm or long-press an installed plugin to open its uninstall prompt (CrossPoint #4100).
+- Install and edit interface language packs from SD. Missing strings fall back to English. Browser editors and release downloads use a versioned English template and compatibility catalog.
+- Download Azerbaijani, Bosnian, Bulgarian, Indonesian, Norwegian Bokmål, and Persian for the interface. Only English is built in.
+- Install, update, or remove EPUB hyphenation packs. English is built in, and affected book layouts rebuild after a pack changes.
+- On your first upgrade to v2.0.0, What’s New explains how to install interface languages and hyphenation packs. It also shows where to enable SD card plugins and sync reading stats and clippings with CrossPoint Sync. Reopen the screen from `Settings > System > Release Notes`.
+- On ESP32-S3 readers, install static OpenType fonts from SD or the web uploader, including CFF fonts with .otf or .ttf extensions. EPUBs can also use embedded publisher fonts, including Adobe-obfuscated fonts, through `Off`, `Ignore Body Font`, and `All Text` modes. Variable fonts and collections remain unsupported (CrossPoint #3646, #3717).
+- Render EPUB drop caps, borders, shading, fieldsets that span pages, preserved whitespace, and more CSS selectors. Scalable fonts support mixed sizes within a line, and X3/X4 scale their loaded bitmap fonts for larger publisher text (CrossPoint #3891).
+- Choose grayscale or black-and-white EPUB images independently of text smoothing, globally or per book. EPUBs also display non-interlaced GIFs, using the first frame of an animation. The web uploader can keep embedded fonts when optimizing an EPUB.
+- Choose Normal, Dark, or Darker text with smooth edges and add ruled lines in three shades to EPUB and plain-text books. EEGO has a two-tone text option.
+- Adjust word spacing from −4 to +4 and character spacing from −5 to +5, with live previews in Reader settings and the in-book Font menu. When `All Text` is set for Publisher Fonts, the font name is displayed as the reader Font Family.
+- Drag EPUB text selection handles on touch devices and use the floating Look Up and Clip toolbar.
+- StarDict dictionaries can be read directly from compressed files with a matching uncompressed index, including alternate spellings and long definitions.
+- Open chapter selection from a shortcut, Quick Action, or touch gesture in EPUB and XTC. See the current chapter in the button reader menu and X4 Pro drawer, jump to a percentage in XTC/XTCH, and quickly see finished EPUBs and XTCs by their checkmarked icons in the File Browser.
+- Set text size and choose Icon + %, Icon Only, or % Only for each status bar. Hide either reader bar while keeping its slots, or center its items in one row with a separator. Chapter Progress Percentage is available for either bar on-device and in web settings.
+- Calibrate screen edges in `Settings > Display > Screen Calibration` to keep content clear of the bezel. Calibration stays with the device when changing SD cards.
+- Use Home/Reader shortcuts on touch devices, assign separate long-press actions to the front Left and Right buttons, and assign Rotate Page 180° to more buttons and chords. Existing shared long-press assignments carry over.
+- Option to toggle menu navigation to the old legacy mode vs. the new directional mode.
+- On supported devices, adjust Tilt Sensitivity or use either tilt direction to advance one page.
+- Swipe left on File Browser, Library, or bookmark rows to reveal Delete. The reader asks before removing an item (adapted from CrossPoint #3712).
+- Use a UI Fallback Font for missing menu and dialog characters, independently of the reading font.
+- Layer a transparent sleep image over the current book cover with Cover Overlay (CrossPoint #3770).
+- See hardware, display, firmware, FreeInk SDK revision, storage, and memory details in About. Export local support JSON with selected diagnostics and preferences. Optional EPUB overrides are anonymized, and identifiers, credentials, and reading history are excluded.
+- Choose whether holding a word opens its definition, saves a clipping, or shows the action toolbar. Dictionary lookup tries other installed dictionaries when the selected one has no match (#966).
+
+### Changed
+
+- `Settings > System > KOReader Sync` is now `Sync Server`. Reading Stats and Clippings are opt-in under `What to Sync` and require server support.
+- English is the only built-in interface language. Download other languages through Language settings. On PSRAM-equipped devices with small factory data partitions, including X4 Pro, language and hyphenation packs can use an SD cache without repartitioning.
+- Battery display is now set per status bar and carries over the old Hide Battery % preference.
+- Page buttons act on press when they have no long-press action. The reader’s long-press threshold is now 600 ms (down from 700 ms).
+- Home appears with fewer refreshes after wake, closing a book, or leaving a menu. Cover grids use less temporary memory and refresh once after missing covers are prepared. Home, Library, and sleep screens avoid unnecessary reading-progress cache writes (adapted from CrossPoint #3848).
+- Large EPUBs index, open, and resume faster through fewer SD reads, larger writes, quicker stylesheet and font preparation, and smaller chapter-cache directories. CJK books benefit from faster SD-font preparation. Percentage jumps skip preceding-chapter scans, and S3 defaults to Incremental indexing while honoring saved choices.
+- EPUB layout reuses CSS and font data and uses less temporary memory for parsing, line breaks, and chapter anchors. X3/X4 read fewer glyphs from SD, S3 can prepare upcoming text while idle, and TXT indexing releases its scratch memory when done (CrossPoint #3948, #4040, #4118, #4126).
+- Decode monochrome covers, boot images, and sleep images faster. Lyra Carousel can reuse one cover decode for both background thumbnails. EPUB pages without text skip text smoothing, and display-sized optimized images skip a redundant copy. PSRAM devices can decode JPEGs and PNGs without temporary SD extraction when memory permits.
+- Save EPUB progress with fewer SD writes. Periodic reading-stat checkpoints run after five minutes of active reading and wait for a one-second pause after page input and rendering. Session-end, sleep, and restart saves still run.
+- Move OPDS Browser into File Transfer. Refresh Calibre upload progress every four seconds and reserve two WebSocket connections for File Transfer.
+- Use clearer web dialogs, dropdowns, and upload feedback. Plugin files skip redundant transfers through ETags, and plugin automation waits until a job starts to allocate job storage (CrossPoint #3984, #4090, #4193, adapted from CrossPoint #4085 and #4288).
+- Make dictionary lookups quicker, move definition pagination to the bottom right, and add a close button on touch devices. Use side-by-side number pads in landscape and consistent labels for covers, time sync, shortcuts, and loading.
+- Reduce font lookup and kerning memory use and validate TTFs faster. Tuned firmware builds omit unused Arduino, Bluetooth, and Zigbee components (adapted from serialx and CrossPoint #3831, #3838, #3857).
+- Reopen EPUBs with many chapters faster by reading cached chapter offsets together.
+
+### Fixed
+- Fix an occasional reboot when putting an X3 or X4 to sleep with plugins enabled (#973).
+- Index EPUBs faster when many table-of-contents entries point to the same chapter file or chapter files are stored out of reading order.
+- Credit EPUB and XTC reading to the correct local day across midnight. Preserve live stats if a save fails, retry updates after SD errors, and finish pending saves before sleep, reader restart, or USB Drive handoff.
+- Preserve unreadable stats and offer to restore them from a verified backup. Keep daily, manual, and clockless backups separate and prune numbered backups in the correct order beyond 999.
+- Sync EPUB positions more accurately in bare body text, nested markup, deep chapters, and the first chapter. Use the configured Document Matching method and each book’s render-mode cache, accept percentage-only positions, and skip uploads when a position cannot be mapped. Return to the original Library or File Browser view after context-menu sync (CrossPoint #3923 and #4472, CrossInk #853).
+- Keep highlights tied to the original EPUB passage after changing font, spacing, orientation, or layout, including tight line spacing. Sync stable source positions, upgrade verifiable older clippings, and preserve nearby text and ruled lines (#893, #931).
+- Preserve words split across styles at high character spacing and keep authored hyphens in partial EPUB clippings (#968).
+- Use less temporary memory when assembling EPUB clippings, with no change to saved text.
+- Preserve clippings and bookmarks across failed loads and interrupted rewrites. Open long bookmark lists with less memory and recover missing book titles and authors after moving EPUBs to Read (#892, #945).
+- Keep publisher CSS working in low memory. Preserve spacing in long paragraphs, center chapter ornaments and image-only paragraphs as intended, align grouped headings and subtitles, and honor hidden section breaks (CrossPoint #3875 and #4032, CrossInk #856 and #940).
+- Fix EPUB drop caps with nested spans or mixed-case selectors and keep words intact as text returns to full width. Honor body text size, align fallback glyphs, and draw image-backed dividers (adapted from CrossPoint #4173, and CrossInk #962).
+- Keep words intact across EPUB text chunks and nested quotes or headings, with the latter adapted from yassine-cc (CrossInk #844 and #886). Wrap at dashes without splitting dash runs (adapted from Phạm Bình An, CrossPoint #3883) and render thin, hair, and other Unicode spaces without missing-character boxes.
+- Match TrueType, OpenType, and SD-font measurements to the drawn text and preserve CrossPoint’s normal word spacing on import. Honor more publisher heading sizes within the SD-font memory budget and avoid repeated reads when indexing mixed-size text. Affected EPUB layouts rebuild automatically (CrossPoint #3985 and #4431, the latter adapted from gkaindl, and CrossInk #952 and #954).
+- Keep the selected SD font after temporary load failures, retry font downloads by touch or button, and report incomplete lists. Damaged glyphs display as blanks with a reinstall warning. Builds without a custom font host download from GitHub Releases (CrossPoint #4091 and #4101, CrossInk #855).
+- Include more currency and letterlike symbols, the minus sign, and combining accents in generated Latin-ext SD fonts (Stefan VanBuren, CrossPoint #3801, and CrossPoint #4358).
+- Prevent page-turn crashes while EPUB chapters load or at the end of a book. Open EPUB Contents at the current subchapter, resolve links to chapters with duplicate filenames, and keep protected EPUBs readable after moving or renaming (adapted from CrossPoint #3946, #4472).
+- Keep EPUB images detailed in Dark Mode and on redraw. Preserve pale artwork, inline PNGs, and text edges on illustrated pages, and use portrait dimensions in the web uploader. Retry image sizing with a lower-memory fallback, discard failed image cache writes, and regenerate affected progressive JPEG covers (YACP 4bfcfb4, CrossPoint #3918, and CrossInk #907).
+- Fit and crop custom sleep BMPs correctly, including small images on X3, and preserve detail when scaling large sleep and boot images. The sleep shuffle picks up new files after SD or USB copies and cycles through the entire set without immediate repeats, including across sleep and restart (adapted from CrossPoint #4185 for CrossInk #925).
+- Preserve Dark Mode in Page Overlay sleep and suppress the extra shortcut it could trigger. Clear retained sleep images when X3 wakes without a Quick Resume frame, limit Sunlight Fading Fix to supported X3/X4 panels, and fall back to a full refresh on SSD2677 Sticky displays when previous-frame memory is unavailable.
+- Avoid an X4 Pro startup crash after KOReader sync and stabilize X4 battery readings across page turns (#904, #938).
+- Restore bottom-edge Home swipes outside books, allow page-turn taps near reader screen edges, and carry a touch selection onto the next page when a held finger drifts slightly. Add a touch Select button to the Nearby File Transfer folder picker (#850).
+- Recognize French contractions and distinguish dictionary words or alternate spellings that share long prefixes. Honor page-turn power shortcuts in definitions and keep book text clear of button hints.
+- Keep reader previews usable in landscape and on touch devices, measure top margins from the header, and keep settings clear of the version footer.
+- Show Sleeping and slow-open Loading feedback, keep the reader awake for slow OPDS download results, and prevent redraw races during Calibre naming, OPDS navigation, and settings popups.
+- Keep device and web settings in sync for Cover Grid availability and show complete web shortcut lists. Confirm Reset TTF Defaults and report save failures. Ask before setting a sleep cover from the image viewer and show complete translated prompts (CrossPoint #3994, #4097).
+- Keep system resource folders out of Library regardless of name casing while retaining ordinary TXT and Markdown books.
+- Make large and interrupted book, font, and WebDAV transfers more reliable. Resume or restart safely, use less memory during HTTPS and OPDS downloads, and restore the X3/X4 catalog position after completion or cancellation. OPDS releases partial catalogs on errors and explains authentication, cross-origin, server, and connection failures (adapted from FreeInk SDK #154 and #155 via CrossPoint #4167, and CrossPoint #3872).
+- Connect to TLS 1.3 servers using SHA-384 certificate signatures.
+- Keep File Transfer responsive when uploads or browser requests stall or fail. Remove incomplete uploads, preserve files after failed WebDAV replacements, report failed copies and web settings saves, and route captive-portal probes without intercepting WebDAV writes (CrossPoint #4472).
+- Keep web dialogs open when a selection drag ends outside them, keep font notifications visible while scrolling, and normalize accented filenames on upload and duplicate checks (adapted from CrossPoint #3931, #3961, #3984).
+- Retry saved Wi-Fi after scanning, and show clear Forget and Cancel choices on button devices.
+- Keep multibyte network names and masked password previews intact (CrossPoint #4079, #4106).
+- Keep Nearby and firmware transfers responsive during storage checks and let USB waits yield to other tasks. Preserve serial screenshots and pre-crash logs, including after low-power USB interruptions (CrossPoint #3737).
+- Hide tilt controls when the sensor cannot support page turning or fails its startup check, while keeping saved preferences (CrossPoint 8fc2b66 and #4078).
+- Make EPUB highlight handles easier to grab and keep them following your finger across lines during e-ink refreshes, including when you lift to look up or clip the selection.
+- Reduce repeated SD card reads when indexing EPUBs with ruled lines and a custom reader font.
+- Dither EPUB illustrations only after resizing, with separate output for Gray and B&W (including Night Mode).
+- Readest and other plugins can send several queued reading sessions on one sleep instead of one per sleep.
+- Preserve existing books, fonts, settings, and reading positions when SD saves or transfers are interrupted. Keep USB Drive mounted while the computer sleeps and finish pending writes before ejecting.
+- Explain SD card startup errors and show how to reconnect the card or check its filesystem.
+- Make reading progress sync more reliable on large SD libraries. Reuse saved book paths to avoid repeatedly scanning the card.
+- Keep large EPUB drop caps sharp by drawing them at their intended size.
+- Show the Back button hint while viewing EPUB footnotes on button-only readers.
+- Releasing Power after starting Picco no longer selects a menu item on the first screen.
+
+
 ## [v1.6.1-crosscover.3] - 2026-11-01
 
 ### Added
@@ -14,7 +154,6 @@
 - Recap transfers reuse a verified TLS connection and a 4 KiB buffer on X3/X4, temporarily disable Wi-Fi modem sleep, and limit progress redraws to changed percentages at five-second intervals.
 
 ### Fixed
-
 - Returning from the in-book Hardcover menu no longer passes the same Back gesture to the reader and accidentally exits the book.
 - Cloudflare certificate verification supports SHA-384, fixing wolfSSL error -232.
 - Chapter-boundary handling excludes all files of a split current chapter and accepts leading contents links outside the reading spine without guessing unresolved story boundaries.
@@ -45,7 +184,6 @@
 - Hardcover screens now follow the existing reader summary and themed list layouts, with author/status subtitles and a separate queued-sync message.
 
 ### Fixed
-
 - Windows builds now apply the configured version globally so boot and Settings cannot fall back to "dev" when source-local build middleware is bypassed.
 - Boot and Settings now display the actual build version instead of a separate hardcoded CrossCover version.
 - Normal X3/X4 builds use the version configured in the project for the displayed version and versioned firmware filename, without requiring a release environment variable.
@@ -81,7 +219,6 @@
 - Removed automatic GitHub CI checks for documentation, formatting, static analysis, and pull-request firmware builds.
 
 ### Fixed
-
 - Retained CrossCover Home, settings, and reader integrations alongside the new upstream activity structure.
 - Retained CrossCover branding in the device UI, documentation, and crash diagnostics.
 - Hide the battery status bar during LibGen downloads to avoid distracting battery-percentage changes on each progress refresh.
@@ -106,7 +243,6 @@
 - LibGen search results now include EPUB files only.
 
 ### Fixed
-
 - LibGen downloads now follow the `ads.php` → `get.php` → CDN redirect chain directly from the device.
 - Old cached LibGen cover thumbnails with outdated dimensions are regenerated to match the results layout.
 - LibGen search now accepts result links with extra query parameters.
@@ -129,7 +265,6 @@
 - Documented Anna's Archive as temporarily unavailable because its upstream browser challenge blocks the public relay.
 
 ### Fixed
-
 - Restored CrossCover Home, reader, and Settings hooks on the v1.6.0 activity and UI APIs.
 - Retained upstream v1.6.0 memory, rendering, dictionary, OPDS, clipping, font, storage, and input fixes.
 
@@ -147,7 +282,6 @@
 - CrossCover branding, release metadata, and inherited dictionary documentation now follow the v1.5 upstream layout.
 
 ### Fixed
-
 - Opening Settings no longer aborts when the dictionary registry is populated.
 - Anna’s Archive search now rejects oversized responses instead of allowing an unbounded allocation to abort the device.
 - Anna’s Archive result metadata now separates author, size, and download count clearly.
@@ -165,7 +299,6 @@
 - CrossCover Home menu grouping for Hardcover and Anna’s Archive.
 
 ### Fixed
-
 - Hardcover TLS requests now synchronize the system clock without requiring an available RTC.
 - Restored the Hardcover action menu inside the EPUB reader.
 - Removed the misleading selected marker from the CrossCover provider menu.
@@ -175,7 +308,6 @@
 ## [v1.4.0-crosscover.2] - 2026-07-16
 
 ### Fixed
-
 - Hardcover book search results now remain in the relevance order returned by Hardcover.
 - Dictionary lookup no longer reports that an English-Bulgarian dictionary is required.
 - Settings can now be highlighted and opened from the default home menu.
@@ -218,7 +350,6 @@
 - Teensy firmware builds are no longer produced for releases or release candidates.
 
 ### Fixed
-
 - Hardcover Library now labels its normal action `Reload`, labels pending updates `Sync`, and keeps the sync result visible after reloading the library.
 - EPUB render-mode and Safe Mode toast messages now clear reliably, even when the reader is low on memory.
 - EPUB Reading Stats no longer drops unsaved page-turn counts after viewing the stats screen mid-session.
@@ -264,7 +395,6 @@
 - The `Inverted` sleep cover filter now flips Minimal and Reading Stats sleep screens to black text on a white background.
 
 ### Fixed
-
 - Calibre Wireless transfer status no longer stacks the last received-file message on top of the upload percentage.
 - X3 Tilt Direction now labels left/right choices as `Left-Right` and `Right-Left`, with existing left/right preferences migrated to keep the same physical tilt behavior.
 - EPUB layout now honors publisher page-break CSS, avoids stretching justified spaces before closing punctuation, and keeps large CSS rule sets in a smaller disk-backed lookup cache.
@@ -304,7 +434,6 @@
 - The X3 clock visibility setting is now phrased as `Hide Clock`, with existing `Show Clock` preferences migrated to the matching hide behavior.
 
 ### Fixed
-
 - RoundedRaff's date shown in settings now sits lower on X3 devices instead of overlapping the battery.
 - Clear Bookmark List now asks for confirmation before deleting a book's bookmarks.
 - Clear Reading Cache now preserves per-book reading stats while continuing to leave all-time reading stats untouched.
@@ -340,7 +469,6 @@
 - Reader font-size choices now show point sizes like `10 pt` instead of names like `Tiny`.
 
 ### Fixed
-
 - Inverted reader menus now honor orientation-aware side-button navigation.
 - EPUB book time-left estimates now wait for more session pace samples and use a progress-based floor after pace data exists, reducing swings from unusually short or long pages.
 - Deleting an EPUB book cache now preserves that book's reading stats and pace data.
@@ -370,7 +498,6 @@
 - Delayed the automatic finished-book prompt until the reader leaves the chapter where they reach 99%.
 
 ### Fixed
-
 - WiFi settings screen now keeps the displayed MAC address consistent with the router-visible WiFi address.
 - Reader UI issues with inverted menu button hints, Lyra Carousel popups, and Auto Page Turn interval persistence.
 - Web uploads and KOReader Sync progress saves now preserve progress, stats, settings, and valid resume data for refreshed book files.
@@ -391,7 +518,6 @@
 - In-reader confirmation message when a shortcut turns tilt-to-turn on or off.
 
 ### Fixed
-
 - WiFi and OPDS connection-flow edge cases: manual Settings connections now show the connected status before continuing, copied or corrupted saved-password files are rejected before use, OPDS retries show loading before requests, and large OPDS feeds fail safely under low memory instead of rebooting.
 - Reader and Home UI polish issues, including landscape status-bar settings, missing Vietnamese labels, File Browser and Lyra Carousel icon alignment, cover thumbnail artifacts, and duplicate Home progress/stat loading.
 - EPUB cache and low-memory handling now use stable cache folder keys, migrate older cache folders where possible, rebuild stale section caches, lay out very long text blocks earlier, stream table fallback content when heap is tight, and clarify the warning text.
@@ -410,7 +536,6 @@
 - Removed Medium font size from `xlarge` build to get it below the size limit
 
 ### Fixed
-
 - Lyra Carousel is now included by activating the build flag `DCROSSINK_ENABLE_LYRA_CAROUSEL=1`
 
 ---
@@ -436,7 +561,6 @@
 - Split SD-card font descriptions and supported languages into separate lines in the font download screen.
 
 ### Fixed
-
 - Inline EPUB images no longer disappear in landscape when their bottom edge slightly overlaps the screen margin.
 - Reduced unnecessary low-memory image suppression for JPEG-heavy EPUB chapters and added CSS heap diagnostics during chapter rebuilds.
 - Allowed wider inline JPEG images in EPUBs to render when they still fit the total pixel and heap safety limits.
@@ -464,7 +588,6 @@
 - Allowed the web file manager and WebDAV to browse dot-prefixed hidden files when hidden files are enabled, matching the device file browser.
 
 ### Fixed
-
 - Reader button and shortcut behavior, including X3 power-button wake filtering, folder delete long-press timing, and WiFi scan/connect screens that could not be exited while work was in progress.
 - RoundedRaff home-menu, keyboard, and button-hint rendering issues so Settings remains reachable and compact labels no longer overlap or disappear.
 - Font and glyph handling now reduces persistent SD-card font advance-cache memory, releases optional font caches before image extraction only when heap is tight, and shows a visible replacement symbol when compact UI fonts lack `U+FFFD`.
@@ -488,7 +611,6 @@
 - Allow simple EPUB tables with full-width note rows so a single `colspan` cell spanning the whole table no longer forces the entire table back to paragraph fallback
 
 ### Fixed
-
 - Power-button shortcut conflicts outside the reader so reader-only actions fall back to `Confirm` while Sleep, Refresh, Screenshot, Sync Progress, and File Transfer remain real power actions.
 - Potential crash when using `Go to %` in EPUBs.
 - Potential crash when entering sleep with Page Overlay enabled if the cached EPUB page data is invalid.

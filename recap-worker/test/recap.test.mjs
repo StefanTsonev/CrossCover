@@ -4,7 +4,7 @@ import {deflateRawSync} from 'node:zlib';
 import worker, {RecapStore, MODEL} from '../src/index.js';
 import {archive, extractPrefix, pathFor} from '../src/epub.js';
 import {CHUNK} from '../src/books.js';
-import {keyFor, readBounded, validate} from '../src/core.js';
+import {keyFor, readBounded, validate, recapLengthValid} from '../src/core.js';
 
 function crc32(data) {
   let value = 0xffffffff;
@@ -33,7 +33,7 @@ function fingerprint(raw) { let hash = 14695981039346656037n; for (const b of ra
 function setup() {
   const map = new Map();
   const storage = {get: async k => structuredClone(map.get(k)), put: async (k, v) => { map.set(k, structuredClone(v)); },
-    delete: async keys => { for (const k of Array.isArray(keys) ? keys : [keys]) map.delete(k); }, setAlarm: async () => {},
+    delete: async keys => { for (const k of Array.isArray(keys) ? keys : [keys]) map.delete(k); }, getAlarm: async () => null, setAlarm: async () => {},
     list: async ({prefix = '', limit = 1000} = {}) => new Map([...map].filter(([k]) => k.startsWith(prefix)).slice(0, limit))};
   storage.transaction = async fn => fn(storage);
   const env = {GEMINI_API_KEY: 'fixture-secret'};
@@ -123,6 +123,27 @@ test('cache identity includes SHA, boundary, model and prompt version', async ()
   assert.notEqual(await keyFor(a, MODEL), await keyFor({...a, sha: 'two'}, MODEL));
   assert.notEqual(await keyFor(a, MODEL), await keyFor(a, 'other-model'));
 });
+test('an explicit Gemini 503 allows immediate retry of the same recap', async t => {
+  const f = setup();
+  const summary = 'Alice follows a rabbit into a strange place and discovers a locked door. '.repeat(12).trim();
+  let first = true;
+  const calls = mockGemini(t, () => {
+    if (first) {
+      first = false;
+      return new Response('{}', {status: 503});
+    }
+    return Response.json({candidates: [{finishReason: 'STOP', content: {parts: [{text: JSON.stringify({summary})}]}}]});
+  });
+  await f.upload();
+  const failed = await f.request('/v2/recaps', 'POST', f.value);
+  assert.equal(failed.status, 502);
+  assert.equal((await failed.json()).status, 'generation_failed');
+  const retried = await f.request('/v2/recaps', 'POST', f.value);
+  assert.equal(retried.status, 200);
+  assert.equal((await retried.json()).summary, summary);
+  assert.equal(calls.generate, 2);
+});
+
 test('provider 429 creates shared cooldown without automatic fallback or generation retries', async t => {
   const f = setup(), calls = mockGemini(t, () => new Response('{}', {status: 429, headers: {'retry-after': '90'}})); await f.upload();
   assert.equal((await f.request('/v2/recaps', 'POST', f.value)).status, 429);
@@ -302,4 +323,69 @@ test('public usage and cached recap reads need no credentials; uploads need only
   assert.equal((await worker.fetch(new Request('https://recap.test/v1/usage'), f.env)).status, 200);
   assert.equal((await worker.fetch(new Request('https://recap.test/v2/book', {method:'POST',body:JSON.stringify({key:f.key,size:f.raw.length})}), f.env)).status, 400);
   assert.equal((await f.request('/v2/book','POST',{key:f.key,size:f.raw.length},'new_public_reader')).status, 200);
+});
+
+
+test('continuous new upload plans cannot postpone an earlier cleanup alarm', async t => {
+  const f = setup();
+  let now = Date.now(), alarm = null, runs = 0;
+  t.mock.method(Date, 'now', () => now);
+  f.storage.getAlarm = async () => alarm;
+  f.storage.setAlarm = async at => { alarm = at; };
+  f.map.set('recap:expired-fixture', {expires: now - 1, result: {status: 'ready'}});
+  for (let i = 0; i < 16; ++i) {
+    if (alarm !== null && alarm <= now) { alarm = null; await f.store.alarm(); ++runs; }
+    const reply = await f.request('/v2/book', 'POST', {key: 'a'.repeat(16), size: 22}, 'reader' + i);
+    assert.equal(reply.status, 200);
+    assert.ok(alarm <= now + 86400000);
+    now += 43200000;
+  }
+  assert.ok(runs >= 7);
+  assert.equal(f.map.has('recap:expired-fixture'), false);
+});
+
+test('legacy device IDs share the same byte budget as member uploads', async () => {
+  const f = setup();
+  for (let i = 0; i < 8; ++i)
+    assert.equal((await f.request('/v2/book', 'POST', {key: 'a'.repeat(16), size: 8 * 1024 * 1024}, 'legacy' + i)).status, 200);
+  assert.equal((await f.request('/v2/book', 'POST', {key: 'b'.repeat(16), size: 8 * 1024 * 1024}, 'overflow')).status, 429);
+  const entries = ['META-INF/container.xml', 'OPS/book.opf', 'OPS/one.xhtml'].map((name, i) => ({
+    name, method: 8, size: 1024, compressed: 1024, crc: 0, sha: String(i).repeat(64)
+  }));
+  assert.equal((await f.request('/v3/plan', 'POST', {entries})).status, 429);
+  assert.equal(f.map.has('book:overflow'), false);
+});
+
+test('legacy allocation also counts outstanding unpublished v3 bytes', async () => {
+  const f = setup();
+  const entries = ['META-INF/container.xml', 'OPS/book.opf', 'OPS/one.xhtml'].map((name, i) => ({
+    name, method: 8, size: 1024 * 1024, compressed: 1024 * 1024, crc: 0, sha: String(i).repeat(64)
+  }));
+  assert.equal((await f.request('/v3/plan', 'POST', {entries})).status, 200);
+  for (let i = 0; i < 7; ++i)
+    assert.equal((await f.request('/v2/book', 'POST', {key: 'a'.repeat(16), size: 8 * 1024 * 1024}, 'legacy' + i)).status, 200);
+  assert.equal((await f.request('/v2/book', 'POST', {key: 'a'.repeat(16), size: 8 * 1024 * 1024}, 'overflow')).status, 429);
+});
+
+test('standard XHTML named and numeric entities are accepted without DTD access', () => {
+  const source = files();
+  source['OPS/one.xhtml'] = '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "https://invalid.test/no-network.dtd">' +
+    chapter('PAST_MARKER').replace('PAST_MARKER', 'PAST_MARKER&nbsp;&mdash;&hellip;&#x2019;&#8217;');
+  const prefix = extractPrefix(zip(source), {spine: 1, href: 'OPS/two.xhtml'});
+  assert.ok(prefix.content.includes('\u2014'));
+  assert.ok(prefix.content.includes('\u2026'));
+  assert.ok(!prefix.content.includes('&nbsp;'));
+  source['OPS/one.xhtml'] = '<!DOCTYPE html [<!ENTITY secret SYSTEM "https://invalid.test/secret">]><html><body>&secret;</body></html>';
+  assert.throws(() => extractPrefix(zip(source), {spine: 1, href: 'OPS/two.xhtml'}));
+});
+
+test('Japanese, Chinese and whitespace-language recaps use real word boundaries', () => {
+  const japanese = '\u30a2\u30ea\u30b9\u306f\u767d\u3044\u30a6\u30b5\u30ae\u3092\u8ffd\u3044\u304b\u3051\u3066\u7a74\u306b\u843d\u3061\u305f\u3002'.repeat(8);
+  const chinese = '\u5979\u8ddf\u968f\u767d\u5154\u8d70\u8fdb\u6d1e\u7a74\u5e76\u53d1\u73b0\u4e86\u4e00\u6247\u9501\u7740\u7684\u95e8\u3002'.repeat(8);
+  assert.equal(recapLengthValid(japanese, 'ja'), true);
+  assert.equal(recapLengthValid(chinese, 'zh'), true);
+  assert.equal(recapLengthValid('A traveller crosses a river and discovers a deserted village. '.repeat(8), 'en'), true);
+  assert.equal(recapLengthValid('too short', 'en'), false);
+  assert.equal(recapLengthValid('x'.repeat(5000), 'ja'), false);
+  assert.equal(recapLengthValid(japanese, 'invalid_language_tag'), true);
 });

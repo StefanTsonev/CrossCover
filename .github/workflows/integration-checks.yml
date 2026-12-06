@@ -1,0 +1,49 @@
+name: Integration checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build identity regression
+        run: python scripts/test_build_identity.py
+      - name: Apply CrossCover SDK patch
+        run: python scripts/patch_freeink_secure_net.py
+      - name: Configure native checks
+        run: cmake -S test -B .cache/native-ci -DCMAKE_BUILD_TYPE=Release -DCROSSCOVER_INTEGRATION_TESTS_ONLY=ON
+      - name: Build integration regressions
+        run: cmake --build .cache/native-ci --parallel 2
+      - name: Run integration regressions
+        run: ctest --test-dir .cache/native-ci --output-on-failure
+  worker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: recap-worker
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: recap-worker/package-lock.json
+      - run: npm ci
+      - run: npm test
