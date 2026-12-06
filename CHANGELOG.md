@@ -1,4 +1,4 @@
-## [v2.0.0-crosscover.1] - Unreleased
+## [v2.0.0-crosscover.1] - 2026-12-06
 
 Integrated CrossInk 2.0.0 with CrossCover's Hardcover, Story So Far and LibGen features.
 

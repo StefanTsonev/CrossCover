@@ -5,8 +5,8 @@ CrossCover is a personal firmware fork based on [CrossInk](https://github.com/ux
 CrossCover adds Hardcover integration, a LibGen client, and experimental
 Story So Far recaps while retaining the CrossInk reader foundation.
 
-- Current release: `1.6.1-crosscover.3`
-- Based on CrossInk: `1.6.1`
+- Current release: `2.0.0-crosscover.1`
+- Based on CrossInk: `2.0.0`
 
 ## Screenshots
 
@@ -161,10 +161,10 @@ CrossCover follows the upstream CrossInk version and adds a fork-specific suffix
 Current version:
 
 ```text
-1.6.1-crosscover.3
+2.0.0-crosscover.1
 ```
 
-This means CrossCover release `3` based on CrossInk `1.6.1`. The next release on the same upstream base would be `1.6.1-crosscover.4`.
+This means CrossCover release `1` based on CrossInk `2.0.0`. The next release on the same upstream base would be `2.0.0-crosscover.2`.
 
 CrossCover is an independent personal fork and is not an official CrossInk release.
 
